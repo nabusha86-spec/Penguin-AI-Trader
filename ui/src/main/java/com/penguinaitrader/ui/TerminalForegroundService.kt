@@ -1,5 +1,6 @@
 package com.penguinaitrader.ui
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -500,13 +501,27 @@ class TerminalForegroundService : Service() {
         var bitmap: Bitmap? = null
         var crop: Bitmap? = null
         try {
+            android.util.Log.i(
+                "PenguinVlDiagnostics",
+                "imageAcquired width=${image.width} height=${image.height}",
+            )
             bitmap = image.toBitmap()
             crop = cropBitmap(bitmap, area)
+            android.util.Log.i(
+                "PenguinVlDiagnostics",
+                "bitmapPrepared source=${bitmap.width}x${bitmap.height} " +
+                    "crop=${crop.width}x${crop.height}",
+            )
             val directory = captureDirectory ?: return false
             val file = File(directory, "frame_%04d.png".format(framesCaptured + 1))
             val saved = FileOutputStream(file).use { output ->
                 crop.compress(Bitmap.CompressFormat.PNG, 100, output)
             }
+            android.util.Log.i(
+                "PenguinVlDiagnostics",
+                "pngPrepared path=${file.absolutePath} bytes=${file.length()} " +
+                    "saved=$saved",
+            )
             if (!saved) return false
             framesCaptured++
             return true
@@ -567,7 +582,30 @@ class TerminalForegroundService : Service() {
         }
         scope.launch(Dispatchers.IO) {
             try {
+                val image = frames.firstOrNull()?.let(::File)
+                    ?: throw IllegalStateException("Нет реального PNG-кадра для анализа")
+                val memory = ActivityManager.MemoryInfo().also {
+                    (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+                }
+                val requiredMemoryBytes = modelManager.modelFile.length() + 512L * 1024L * 1024L
+                android.util.Log.i(
+                    "PenguinVlDiagnostics",
+                    "scanStart frames=${frames.size} pngBytes=${image.length()} " +
+                        "pngPath=${image.absolutePath} availMem=${memory.availMem} " +
+                        "requiredMem=$requiredMemoryBytes",
+                )
+                if (memory.availMem < requiredMemoryBytes) {
+                    throw OutOfMemoryError(
+                        "Недостаточно доступной памяти для Penguin-VL-2B " +
+                            "(доступно ${memory.availMem / 1024 / 1024} МБ)",
+                    )
+                }
                 val inferenceStarted = SystemClock.elapsedRealtime()
+                android.util.Log.i(
+                    "PenguinVlDiagnostics",
+                    "jniStart modelBytes=${modelManager.modelFile.length()} " +
+                        "imageBytes=${image.length()}",
+                )
                 val result = analysisModule.analyze(frames)
                 val elapsedMillis = SystemClock.elapsedRealtime() - inferenceStarted
                 val memoryAfter = Debug.MemoryInfo()
@@ -579,7 +617,8 @@ class TerminalForegroundService : Service() {
                     "PenguinVlDiagnostics",
                     "runtime=${result.diagnostics?.runtimeDiagnostics} " +
                         "elapsedMs=$elapsedMillis pssKb=${memoryAfter.totalPss} " +
-                        "direction=$direction confidence=$confidence",
+                        "direction=$direction confidence=$confidence " +
+                        "explanation=${explanation.take(160)}",
                 )
                 TerminalStateStore.update {
                     it.copy(
@@ -592,6 +631,11 @@ class TerminalForegroundService : Service() {
                     )
                 }
             } catch (error: Throwable) {
+                android.util.Log.e(
+                    "PenguinVlDiagnostics",
+                    "Inference failed: ${error.javaClass.simpleName}: ${error.message}",
+                    error,
+                )
                 TerminalStateStore.update {
                     it.copy(
                         status = TerminalStatus.ERROR,

@@ -5,9 +5,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "libchatllm.h"
@@ -22,6 +24,25 @@ struct CallbackState {
     std::string output;
     bool ended = false;
 };
+
+std::mutex callback_registry_mutex;
+std::unordered_map<const CallbackState*, std::shared_ptr<CallbackState>> callback_registry;
+
+void register_callback_state(const std::shared_ptr<CallbackState>& state) {
+    std::lock_guard<std::mutex> lock(callback_registry_mutex);
+    callback_registry.emplace(state.get(), state);
+}
+
+std::shared_ptr<CallbackState> find_callback_state(const CallbackState* key) {
+    std::lock_guard<std::mutex> lock(callback_registry_mutex);
+    const auto it = callback_registry.find(key);
+    return it == callback_registry.end() ? nullptr : it->second;
+}
+
+void unregister_callback_state(const CallbackState* key) {
+    std::lock_guard<std::mutex> lock(callback_registry_mutex);
+    callback_registry.erase(key);
+}
 
 std::string base64_encode(const std::string& input) {
     static constexpr char kAlphabet[] =
@@ -61,7 +82,17 @@ std::string base64_encode(const std::string& input) {
 }
 
 void append_print(void* user_data, int print_type, const char* utf8_str) {
-    auto* state = static_cast<CallbackState*>(user_data);
+    auto* key = static_cast<CallbackState*>(user_data);
+    const auto state = find_callback_state(key);
+    if (state == nullptr) {
+        return;
+    }
+    if (print_type == PRINT_EVT_ASYNC_COMPLETED) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->ended = true;
+        state->condition.notify_all();
+        return;
+    }
     if (print_type != PRINT_CHAT_CHUNK || utf8_str == nullptr) {
         return;
     }
@@ -70,10 +101,11 @@ void append_print(void* user_data, int print_type, const char* utf8_str) {
 }
 
 void append_end(void* user_data) {
-    auto* state = static_cast<CallbackState*>(user_data);
-    std::lock_guard<std::mutex> lock(state->mutex);
-    state->ended = true;
-    state->condition.notify_all();
+    __android_log_print(
+        ANDROID_LOG_DEBUG,
+        kTag,
+        "chatllm generation stream ended"
+    );
 }
 
 std::string to_string(JNIEnv* env, jstring value) {
@@ -131,6 +163,16 @@ bool wait_for_callback(
     return completed;
 }
 
+void log_native_error(const char* phase, const std::exception& error) {
+    __android_log_print(
+        ANDROID_LOG_ERROR,
+        kTag,
+        "Penguin-VL phase=%s error=%s",
+        phase,
+        error.what()
+    );
+}
+
 void throw_java_exception(JNIEnv* env, const std::string& message) {
     jclass exception = env->FindClass("java/lang/IllegalStateException");
     if (exception != nullptr) {
@@ -159,7 +201,8 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         }
 
         const std::string encoded_image = base64_encode(image);
-        CallbackState state;
+        auto state = std::make_shared<CallbackState>();
+        register_callback_state(state);
         __android_log_print(
             ANDROID_LOG_INFO,
             kTag,
@@ -192,18 +235,30 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         chatllm_append_param(object, "--log_level");
         chatllm_append_param(object, "2");
 
-        if (chatllm_async_start(object, append_print, append_end, &state) != 0) {
+        if (chatllm_async_start(object, append_print, append_end, state.get()) != 0) {
+            unregister_callback_state(state.get());
             chatllm_destroy(object);
             throw std::runtime_error("chatllm.cpp failed to load the Penguin-VL model");
         }
-        if (!wait_for_callback(state, std::chrono::seconds(300), "model load")) {
+        if (!wait_for_callback(*state, std::chrono::seconds(300), "model load")) {
+            __android_log_print(
+                ANDROID_LOG_ERROR,
+                kTag,
+                "Penguin-VL model load did not report async completion"
+            );
             throw std::runtime_error("Penguin-VL model load timed out after 300 seconds");
         }
+        unregister_callback_state(state.get());
         if (chatllm_get_async_result_int(object) != 0) {
             chatllm_destroy(object);
             throw std::runtime_error("chatllm.cpp failed to initialize Penguin-VL");
         }
 
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            kTag,
+            "Penguin-VL model load completed"
+        );
         chatllm_set_gen_max_tokens(object, 96);
         chatllm_multimedia_msg_prepare(object);
         __android_log_print(
@@ -221,15 +276,18 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         }
 
         {
-            std::lock_guard<std::mutex> lock(state.mutex);
-            state.ended = false;
-            state.output.clear();
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->ended = false;
+            state->output.clear();
         }
+        register_callback_state(state);
         if (chatllm_async_user_input_multimedia_msg(object) != 0) {
+            unregister_callback_state(state.get());
             chatllm_destroy(object);
             throw std::runtime_error("Penguin-VL rejected the multimodal inference request");
         }
-        if (!wait_for_callback(state, std::chrono::seconds(300), "generation")) {
+        if (!wait_for_callback(*state, std::chrono::seconds(300), "generation")) {
+            chatllm_abort_generation(object);
             throw std::runtime_error("Penguin-VL generation timed out after 300 seconds");
         }
         const int result = chatllm_get_async_result_int(object);
@@ -242,9 +300,10 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
 
         std::string output;
         {
-            std::lock_guard<std::mutex> lock(state.mutex);
-            output = state.output;
+            std::lock_guard<std::mutex> lock(state->mutex);
+            output = state->output;
         }
+        unregister_callback_state(state.get());
         chatllm_destroy(object);
 
         __android_log_print(
@@ -260,8 +319,13 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         );
         return env->NewStringUTF(output.c_str());
     } catch (const std::exception& error) {
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "%s", error.what());
+        log_native_error("jni", error);
         throw_java_exception(env, error.what());
+        return nullptr;
+    } catch (...) {
+        const std::string message = "Unknown native exception during Penguin-VL inference";
+        log_native_error("jni", std::runtime_error(message));
+        throw_java_exception(env, message);
         return nullptr;
     }
 }
