@@ -20,12 +20,23 @@ enum class TerminalStatus {
 data class TerminalState(
     val status: TerminalStatus = TerminalStatus.STOPPED,
     val message: String = "Терминал остановлен",
+    val captureDiagnostic: CaptureDiagnosticStage = CaptureDiagnosticStage.NONE,
     val secondsRemaining: Int = 0,
     val framesCaptured: Int = 0,
     val selectedArea: Rect? = null,
     val scanDurationSeconds: Int = 20,
     val analysisState: AnalysisState = AnalysisState.NOT_CONFIGURED,
 )
+
+enum class CaptureDiagnosticStage {
+    NONE,
+    MEDIA_PROJECTION,
+    IMAGE_READER,
+    SURFACE,
+    VIRTUAL_DISPLAY,
+    FIRST_FRAME,
+    READY,
+}
 
 enum class AnalysisState {
     NOT_CONFIGURED,

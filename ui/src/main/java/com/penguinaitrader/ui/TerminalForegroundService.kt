@@ -38,6 +38,7 @@ import com.penguinaitrader.analysis.PenguinVlAnalysisModule
 import com.penguinaitrader.capture.ScanHistoryStore
 import com.penguinaitrader.capture.ScanRecord
 import com.penguinaitrader.capture.AnalysisState
+import com.penguinaitrader.capture.CaptureDiagnosticStage
 import com.penguinaitrader.capture.TerminalSettingsStore
 import com.penguinaitrader.capture.TerminalState
 import com.penguinaitrader.capture.TerminalStateStore
@@ -83,6 +84,8 @@ class TerminalForegroundService : Service() {
     private var foregroundStarted = false
     private var initialized = false
     private var projectionCallback: MediaProjection.Callback? = null
+    private var capturePreparationRunnable: Runnable? = null
+    private var capturePreparationDeadlineMillis = 0L
     private lateinit var modelManager: PenguinVlModelManager
     private lateinit var analysisModule: PenguinVlAnalysisModule
 
@@ -275,6 +278,10 @@ class TerminalForegroundService : Service() {
             return
         }
         releaseProjection()
+        setCaptureDiagnostic(
+            CaptureDiagnosticStage.MEDIA_PROJECTION,
+            "Разрешение получено. Получение MediaProjection",
+        )
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 captureSessionActive = false
@@ -297,22 +304,30 @@ class TerminalForegroundService : Service() {
             }
         }
         projectionCallback = callback
-        projection = mediaProjectionManager.getMediaProjection(resultCode, data)
-        projection?.registerCallback(callback, Handler(Looper.getMainLooper()))
-        if (!prepareCapture()) {
-            showError("Не удалось подготовить захват экрана")
-            return
+        try {
+            projection = mediaProjectionManager.getMediaProjection(resultCode, data)
+                ?: throw IllegalStateException("MediaProjectionManager вернул null")
+            projection?.registerCallback(callback, Handler(Looper.getMainLooper()))
+            prepareCapture()
+        } catch (error: Throwable) {
+            failCapturePreparation(CaptureDiagnosticStage.MEDIA_PROJECTION, error)
         }
-        captureSessionActive = true
-        beginScan()
     }
 
-    private fun prepareCapture(): Boolean {
+    private fun prepareCapture() {
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels
         val height = metrics.heightPixels
-        if (width <= 0 || height <= 0) return false
-        return try {
+        if (width <= 0 || height <= 0) {
+            throw IllegalStateException(
+                "Некорректный размер экрана: ${width}x${height}",
+            )
+        }
+        try {
+            setCaptureDiagnostic(
+                CaptureDiagnosticStage.IMAGE_READER,
+                "Создание ImageReader (${width}x${height})",
+            )
             imageReader?.close()
             imageReader = ImageReader.newInstance(
                 width,
@@ -320,20 +335,109 @@ class TerminalForegroundService : Service() {
                 ImageFormat.FLEX_RGBA_8888,
                 2,
             )
-            virtualDisplay = projection?.createVirtualDisplay(
+            setCaptureDiagnostic(
+                CaptureDiagnosticStage.SURFACE,
+                "Получение Surface из ImageReader",
+            )
+            val surface = imageReader?.surface
+                ?: throw IllegalStateException("ImageReader.surface вернул null")
+
+            setCaptureDiagnostic(
+                CaptureDiagnosticStage.VIRTUAL_DISPLAY,
+                "Создание VirtualDisplay",
+            )
+            val projectionForDisplay = projection
+                ?: throw IllegalStateException("MediaProjection не получен")
+            virtualDisplay = projectionForDisplay.createVirtualDisplay(
                 "PenguinAiTraderCapture",
                 width,
                 height,
                 metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader!!.surface,
+                surface,
                 null,
                 null,
             )
-            virtualDisplay != null
+            if (virtualDisplay == null) {
+                throw IllegalStateException("createVirtualDisplay вернул null")
+            }
+            setCaptureDiagnostic(
+                CaptureDiagnosticStage.FIRST_FRAME,
+                "Ожидание первого ненулевого кадра",
+            )
+            waitForFirstFrame()
         } catch (error: Throwable) {
-            showError("Ошибка подготовки захвата: ${error.message}")
-            false
+            failCapturePreparation(currentCaptureStage(), error)
+        }
+    }
+
+    private fun waitForFirstFrame() {
+        capturePreparationDeadlineMillis = SystemClock.elapsedRealtime() + FIRST_FRAME_TIMEOUT_MILLIS
+        capturePreparationRunnable = object : Runnable {
+            override fun run() {
+                try {
+                    val reader = imageReader
+                        ?: throw IllegalStateException("ImageReader закрыт до получения кадра")
+                    val image = reader.acquireLatestImage()
+                    if (image == null) {
+                        if (SystemClock.elapsedRealtime() >= capturePreparationDeadlineMillis) {
+                            throw IllegalStateException(
+                                "Первый кадр не получен за ${FIRST_FRAME_TIMEOUT_MILLIS / 1000} сек",
+                            )
+                        }
+                        handler.postDelayed(this, FIRST_FRAME_POLL_INTERVAL_MILLIS)
+                        return
+                    }
+                    try {
+                        if (image.width <= 0 || image.height <= 0) {
+                            throw IllegalStateException(
+                                "Получен кадр с нулевым размером: ${image.width}x${image.height}",
+                            )
+                        }
+                    } finally {
+                        image.close()
+                    }
+                    capturePreparationRunnable = null
+                    captureSessionActive = true
+                    setCaptureDiagnostic(
+                        CaptureDiagnosticStage.READY,
+                        "Захват готов: первый ненулевой кадр получен",
+                    )
+                    beginScan()
+                } catch (error: Throwable) {
+                    capturePreparationRunnable = null
+                    failCapturePreparation(CaptureDiagnosticStage.FIRST_FRAME, error)
+                }
+            }
+        }
+        handler.post(capturePreparationRunnable!!)
+    }
+
+    private fun setCaptureDiagnostic(stage: CaptureDiagnosticStage, message: String) {
+        TerminalStateStore.update {
+            it.copy(
+                captureDiagnostic = stage,
+                message = message,
+            )
+        }
+    }
+
+    private fun currentCaptureStage(): CaptureDiagnosticStage =
+        TerminalStateStore.state.value.captureDiagnostic
+
+    private fun failCapturePreparation(stage: CaptureDiagnosticStage, error: Throwable) {
+        capturePreparationRunnable?.let { handler.removeCallbacks(it) }
+        capturePreparationRunnable = null
+        releaseProjection()
+        val exceptionDetails = error.toString()
+        val message = "Ошибка захвата [$stage]: $exceptionDetails"
+        android.util.Log.e("PenguinTerminal", message, error)
+        TerminalStateStore.update {
+            it.copy(
+                status = TerminalStatus.ERROR,
+                captureDiagnostic = stage,
+                message = message,
+            )
         }
     }
 
@@ -665,6 +769,8 @@ class TerminalForegroundService : Service() {
 
     private fun releaseProjection() {
         captureSessionActive = false
+        capturePreparationRunnable?.let { handler.removeCallbacks(it) }
+        capturePreparationRunnable = null
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
@@ -741,6 +847,8 @@ class TerminalForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "penguin_terminal"
         const val NOTIFICATION_ID = 1001
+        const val FIRST_FRAME_TIMEOUT_MILLIS = 10_000L
+        const val FIRST_FRAME_POLL_INTERVAL_MILLIS = 50L
         const val ACTION_START = "com.penguinaitrader.action.START"
         const val ACTION_STOP = "com.penguinaitrader.action.STOP"
         const val ACTION_CAPTURE_PERMISSION =
