@@ -138,6 +138,22 @@ class FloatingOverlayController(
             max = 100
             progress = 0
         }
+        val signal = TextView(context).apply {
+            text = ""
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(2))
+            visibility = View.GONE
+        }
+        val explanation = TextView(context).apply {
+            text = ""
+            setTextColor(0xFFDDE6EF.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+            visibility = View.GONE
+        }
         val buttons = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -153,10 +169,12 @@ class FloatingOverlayController(
         root.addView(titleRow)
         root.addView(timer)
         root.addView(progress)
+        root.addView(signal)
+        root.addView(explanation)
         root.addView(buttons)
-        root.tag = OverlayTag(indicator, mode, timer, progress, scan)
+        root.tag = OverlayTag(indicator, mode, timer, progress, signal, explanation, scan)
 
-        val params = overlayParams(dp(236), WindowManager.LayoutParams.WRAP_CONTENT)
+        val params = overlayParams(dp(280), WindowManager.LayoutParams.WRAP_CONTENT)
         params.gravity = Gravity.TOP or Gravity.START
         params.x = x
         params.y = y
@@ -205,9 +223,22 @@ class FloatingOverlayController(
             else -> state.status.name
         }
         tag.timer.text = if (state.status == TerminalStatus.SCANNING) {
-            "${state.secondsRemaining} сек • кадры ${state.framesCaptured}"
+            "Выбранная область: ${state.framesCaptured} кадр"
         } else {
             state.message
+        }
+        val direction = state.signalDirection
+        if (direction == "BUY" || direction == "SELL") {
+            tag.signal.visibility = View.VISIBLE
+            tag.explanation.visibility = View.VISIBLE
+            tag.signal.text = "$direction • ${"%.1f".format(state.signalConfidencePercent ?: 0.0)}%"
+            tag.signal.setTextColor(
+                if (direction == "BUY") 0xFF20C997.toInt() else 0xFFFF5252.toInt()
+            )
+            tag.explanation.text = state.signalExplanation.orEmpty()
+        } else {
+            tag.signal.visibility = View.GONE
+            tag.explanation.visibility = View.GONE
         }
         val duration = state.scanDurationSeconds.coerceAtLeast(1)
         tag.progress.progress =
@@ -279,6 +310,8 @@ class FloatingOverlayController(
         val mode: TextView,
         val timer: TextView,
         val progress: ProgressBar,
+        val signal: TextView,
+        val explanation: TextView,
         val scan: Button,
     )
 }

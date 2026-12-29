@@ -26,6 +26,9 @@ data class TerminalState(
     val selectedArea: Rect? = null,
     val scanDurationSeconds: Int = 20,
     val analysisState: AnalysisState = AnalysisState.NOT_CONFIGURED,
+    val signalDirection: String? = null,
+    val signalConfidencePercent: Double? = null,
+    val signalExplanation: String? = null,
 )
 
 enum class CaptureDiagnosticStage {

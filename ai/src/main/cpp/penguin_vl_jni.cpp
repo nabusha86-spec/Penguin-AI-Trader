@@ -1,8 +1,9 @@
 #include <jni.h>
 
 #include <android/log.h>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
-#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -17,20 +18,10 @@ constexpr const char* kTag = "PenguinVlNative";
 
 struct CallbackState {
     std::mutex mutex;
+    std::condition_variable condition;
     std::string output;
     bool ended = false;
 };
-
-std::string read_file(const std::string& path) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        throw std::runtime_error("Cannot open model or image file: " + path);
-    }
-    return std::string(
-        (std::istreambuf_iterator<char>(input)),
-        std::istreambuf_iterator<char>()
-    );
-}
 
 std::string base64_encode(const std::string& input) {
     static constexpr char kAlphabet[] =
@@ -82,6 +73,7 @@ void append_end(void* user_data) {
     auto* state = static_cast<CallbackState*>(user_data);
     std::lock_guard<std::mutex> lock(state->mutex);
     state->ended = true;
+    state->condition.notify_all();
 }
 
 std::string to_string(JNIEnv* env, jstring value) {
@@ -95,6 +87,48 @@ std::string to_string(JNIEnv* env, jstring value) {
     std::string result(utf8);
     env->ReleaseStringUTFChars(value, utf8);
     return result;
+}
+
+std::string to_bytes(JNIEnv* env, jbyteArray value) {
+    if (value == nullptr) {
+        return {};
+    }
+    const jsize length = env->GetArrayLength(value);
+    if (length <= 0) {
+        return {};
+    }
+    std::vector<jbyte> bytes(static_cast<std::size_t>(length));
+    env->GetByteArrayRegion(value, 0, length, bytes.data());
+    if (env->ExceptionCheck()) {
+        throw std::runtime_error("Cannot copy chart image bytes from JNI");
+    }
+    return std::string(
+        reinterpret_cast<const char*>(bytes.data()),
+        static_cast<std::size_t>(length)
+    );
+}
+
+bool wait_for_callback(
+    CallbackState& state,
+    std::chrono::milliseconds timeout,
+    const char* phase
+) {
+    std::unique_lock<std::mutex> lock(state.mutex);
+    const bool completed = state.condition.wait_for(
+        lock,
+        timeout,
+        [&state] { return state.ended; }
+    );
+    if (!completed) {
+        __android_log_print(
+            ANDROID_LOG_WARN,
+            kTag,
+            "Penguin-VL %s timed out after %lldms",
+            phase,
+            static_cast<long long>(timeout.count())
+        );
+    }
+    return completed;
 }
 
 void throw_java_exception(JNIEnv* env, const std::string& message) {
@@ -112,19 +146,28 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
     JNIEnv* env,
     jobject,
     jstring model_path,
-    jstring image_path,
+    jbyteArray image_bytes,
     jstring prompt
 ) {
+    const auto started = std::chrono::steady_clock::now();
     try {
         const std::string model = to_string(env, model_path);
-        const std::string image = to_string(env, image_path);
+        const std::string image = to_bytes(env, image_bytes);
         const std::string instruction = to_string(env, prompt);
         if (model.empty() || image.empty() || instruction.empty()) {
-            throw std::runtime_error("Model path, image path and prompt are required");
+            throw std::runtime_error("Model path, chart image bytes and prompt are required");
         }
 
-        const std::string encoded_image = base64_encode(read_file(image));
+        const std::string encoded_image = base64_encode(image);
         CallbackState state;
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            kTag,
+            "Starting multimodal Penguin-VL inference: model=%s imageBytes=%zu promptBytes=%zu",
+            model.c_str(),
+            image.size(),
+            instruction.size()
+        );
 
         chatllm_obj* object = chatllm_create();
         if (object == nullptr) {
@@ -143,17 +186,31 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         chatllm_append_param(object, "0.05");
         chatllm_append_param(object, "--top_p");
         chatllm_append_param(object, "0.9");
+        chatllm_append_param(object, "--max_length");
+        chatllm_append_param(object, "4096");
         chatllm_append_param(object, "+single_turn");
         chatllm_append_param(object, "--log_level");
         chatllm_append_param(object, "2");
 
-        if (chatllm_start(object, append_print, append_end, &state) != 0) {
+        if (chatllm_async_start(object, append_print, append_end, &state) != 0) {
             chatllm_destroy(object);
             throw std::runtime_error("chatllm.cpp failed to load the Penguin-VL model");
+        }
+        if (!wait_for_callback(state, std::chrono::seconds(300), "model load")) {
+            throw std::runtime_error("Penguin-VL model load timed out after 300 seconds");
+        }
+        if (chatllm_get_async_result_int(object) != 0) {
+            chatllm_destroy(object);
+            throw std::runtime_error("chatllm.cpp failed to initialize Penguin-VL");
         }
 
         chatllm_set_gen_max_tokens(object, 96);
         chatllm_multimedia_msg_prepare(object);
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            kTag,
+            "Passing chart image directly to chatllm multimedia message"
+        );
         if (chatllm_multimedia_msg_append(object, "image", encoded_image.c_str()) != 0) {
             chatllm_destroy(object);
             throw std::runtime_error("chatllm.cpp rejected the chart image");
@@ -163,13 +220,24 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
             throw std::runtime_error("chatllm.cpp rejected the analysis prompt");
         }
 
-        const int result = chatllm_user_input_multimedia_msg(object);
         {
             std::lock_guard<std::mutex> lock(state.mutex);
-            if (result != 0 || !state.ended) {
-                chatllm_destroy(object);
-                throw std::runtime_error("Penguin-VL generation did not complete");
-            }
+            state.ended = false;
+            state.output.clear();
+        }
+        if (chatllm_async_user_input_multimedia_msg(object) != 0) {
+            chatllm_destroy(object);
+            throw std::runtime_error("Penguin-VL rejected the multimodal inference request");
+        }
+        if (!wait_for_callback(state, std::chrono::seconds(300), "generation")) {
+            throw std::runtime_error("Penguin-VL generation timed out after 300 seconds");
+        }
+        const int result = chatllm_get_async_result_int(object);
+        if (result != 0) {
+            chatllm_destroy(object);
+            throw std::runtime_error(
+                "Penguin-VL generation failed: asyncResult=" + std::to_string(result)
+            );
         }
 
         std::string output;
@@ -182,7 +250,12 @@ Java_com_penguinaitrader_ai_PenguinVlNative_analyze(
         __android_log_print(
             ANDROID_LOG_INFO,
             kTag,
-            "Penguin-VL completed with %zu output bytes",
+            "Penguin-VL multimodal inference completed in %lldms with %zu output bytes",
+            static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started
+                ).count()
+            ),
             output.size()
         );
         return env->NewStringUTF(output.c_str());

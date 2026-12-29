@@ -461,10 +461,7 @@ class TerminalForegroundService : Service() {
             showError("Модель Penguin-VL-2B ещё устанавливается")
             return
         }
-        val duration = settingsDuration.coerceIn(10, 30)
-        val now = SystemClock.elapsedRealtime()
-        scanStartMillis = now
-        scanEndMillis = now + duration * 1000L
+        scanStartMillis = SystemClock.elapsedRealtime()
         framesCaptured = 0
         consecutiveFrameMisses = 0
         captureDirectory = File(
@@ -475,42 +472,24 @@ class TerminalForegroundService : Service() {
         TerminalStateStore.update {
             it.copy(
                 status = TerminalStatus.SCANNING,
-                message = "Сканирование",
-                secondsRemaining = duration,
+                message = "Захват выбранной области",
+                secondsRemaining = 0,
                 framesCaptured = 0,
                 selectedArea = area,
+                signalDirection = null,
+                signalConfidencePercent = null,
+                signalExplanation = null,
             )
         }
-        scheduleCaptureTick()
-    }
-
-    private fun scheduleCaptureTick() {
-        if (!scanActive) return
-        val remainingMillis = (scanEndMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0)
-        val secondsRemaining = ((remainingMillis + 999) / 1000).toInt()
-        val frameCaptured = captureOneFrame()
-        if (frameCaptured) {
-            consecutiveFrameMisses = 0
-        } else {
-            consecutiveFrameMisses++
-        }
-        TerminalStateStore.update {
-            it.copy(
-                secondsRemaining = secondsRemaining,
-                framesCaptured = framesCaptured,
-            )
-        }
-        if (consecutiveFrameMisses >= 3) {
+        if (!captureOneFrame()) {
             finishScan(
                 interrupted = true,
                 status = "ОШИБКА",
-                errorMessage = "ImageReader не получил кадр три раза подряд",
+                errorMessage = "Не удалось получить выбранную область графика",
             )
-        } else if (remainingMillis <= 0) {
-            finishScan(interrupted = false, status = "КАДРЫ СОБРАНЫ")
-        } else {
-            handler.postDelayed(::scheduleCaptureTick, 1000)
+            return
         }
+        finishScan(interrupted = false, status = "СКАНИРОВАН")
     }
 
     private fun captureOneFrame(): Boolean {
@@ -559,7 +538,7 @@ class TerminalForegroundService : Service() {
                 message = if (status == "ОШИБКА") {
                     errorMessage ?: "Ошибка захвата"
                 } else {
-                    "КАДРЫ СОБРАНЫ\nПОЛУЧЕНИЕ СИГНАЛА PENGUIN-VL"
+                    "PENGUIN-VL АНАЛИЗИРУЕТ ВЫБРАННУЮ ОБЛАСТЬ"
                 },
                 secondsRemaining = 0,
                 framesCaptured = framesCaptured,
@@ -595,17 +574,21 @@ class TerminalForegroundService : Service() {
                 Debug.getMemoryInfo(memoryAfter)
                 val direction = requireNotNull(result.direction)
                 val confidence = requireNotNull(result.confidencePercent)
+                val explanation = requireNotNull(result.explanation)
                 android.util.Log.i(
                     "PenguinVlDiagnostics",
                     "runtime=${result.diagnostics?.runtimeDiagnostics} " +
-                        "elapsedMs=$elapsedMillis pssKb=${memoryAfter.totalPss}",
+                        "elapsedMs=$elapsedMillis pssKb=${memoryAfter.totalPss} " +
+                        "direction=$direction confidence=$confidence",
                 )
                 TerminalStateStore.update {
                     it.copy(
                         status = TerminalStatus.COMPLETED,
-                        message = "$direction • уверенность ${"%.1f".format(confidence)}% • " +
-                            "${elapsedMillis}ms • PSS ${memoryAfter.totalPss}KB",
+                        message = "$direction • уверенность ${"%.1f".format(confidence)}%",
                         analysisState = AnalysisState.COMPLETED,
+                        signalDirection = direction,
+                        signalConfidencePercent = confidence,
+                        signalExplanation = explanation,
                     )
                 }
             } catch (error: Throwable) {
