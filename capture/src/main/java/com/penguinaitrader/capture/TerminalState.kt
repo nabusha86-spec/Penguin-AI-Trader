@@ -1,0 +1,50 @@
+package com.penguinaitrader.capture
+
+import android.graphics.Rect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class TerminalStatus {
+    STOPPED,
+    STARTING,
+    WAITING_OVERLAY_PERMISSION,
+    READY,
+    SELECTING_AREA,
+    WAITING_SCREEN_CAPTURE,
+    SCANNING,
+    COMPLETED,
+    ERROR,
+}
+
+data class TerminalState(
+    val status: TerminalStatus = TerminalStatus.STOPPED,
+    val message: String = "Терминал остановлен",
+    val secondsRemaining: Int = 0,
+    val framesCaptured: Int = 0,
+    val selectedArea: Rect? = null,
+    val scanDurationSeconds: Int = 20,
+    val analysisState: AnalysisState = AnalysisState.NOT_CONFIGURED,
+)
+
+enum class AnalysisState {
+    NOT_CONFIGURED,
+    LOADING,
+    READY,
+    ANALYZING,
+    COMPLETED,
+    ERROR,
+}
+
+object TerminalStateStore {
+    private val mutableState = MutableStateFlow(TerminalState())
+    val state: StateFlow<TerminalState> = mutableState.asStateFlow()
+
+    fun update(transform: (TerminalState) -> TerminalState) {
+        mutableState.value = transform(mutableState.value)
+    }
+
+    fun set(status: TerminalStatus, message: String) {
+        update { it.copy(status = status, message = message) }
+    }
+}
