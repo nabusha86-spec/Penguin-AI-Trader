@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
-import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -332,7 +331,7 @@ class TerminalForegroundService : Service() {
             imageReader = ImageReader.newInstance(
                 width,
                 height,
-                ImageFormat.FLEX_RGBA_8888,
+                PixelFormat.RGBA_8888,
                 2,
             )
             setCaptureDiagnostic(
@@ -393,6 +392,17 @@ class TerminalForegroundService : Service() {
                             throw IllegalStateException(
                                 "Получен кадр с нулевым размером: ${image.width}x${image.height}",
                             )
+                        }
+                        val bitmap = image.toBitmap()
+                        try {
+                            if (bitmap.width != image.width || bitmap.height != image.height) {
+                                throw IllegalStateException(
+                                    "Неверный размер преобразованного кадра: " +
+                                        "${bitmap.width}x${bitmap.height}",
+                                )
+                            }
+                        } finally {
+                            bitmap.recycle()
                         }
                     } finally {
                         image.close()
@@ -506,21 +516,24 @@ class TerminalForegroundService : Service() {
     private fun captureOneFrame(): Boolean {
         val reader = imageReader ?: return false
         val area = TerminalStateStore.state.value.selectedArea ?: return false
+
         val image = reader.acquireLatestImage() ?: return false
+        var bitmap: Bitmap? = null
+        var crop: Bitmap? = null
         try {
-            val bitmap = image.toBitmap()
-            val crop = cropBitmap(bitmap, area)
+            bitmap = image.toBitmap()
+            crop = cropBitmap(bitmap, area)
             val directory = captureDirectory ?: return false
             val file = File(directory, "frame_%04d.png".format(framesCaptured + 1))
             val saved = FileOutputStream(file).use { output ->
                 crop.compress(Bitmap.CompressFormat.PNG, 100, output)
             }
             if (!saved) return false
-            bitmap.recycle()
-            crop.recycle()
             framesCaptured++
             return true
         } finally {
+            crop?.recycle()
+            bitmap?.recycle()
             image.close()
         }
     }
@@ -859,16 +872,29 @@ class TerminalForegroundService : Service() {
 }
 
 private fun android.media.Image.toBitmap(): Bitmap {
-    val plane = planes[0]
+    require(planes.isNotEmpty()) { "ImageReader вернул кадр без Plane" }
+    val plane = planes.first()
+    require(plane.pixelStride == 4) {
+        "Неподдерживаемый pixelStride Plane: ${plane.pixelStride}"
+    }
     val pixelStride = plane.pixelStride
     val rowStride = plane.rowStride
-    val rowPadding = rowStride - pixelStride * width
+    val expectedRowBytes = pixelStride * width
+    require(rowStride >= expectedRowBytes) {
+        "Некорректный rowStride Plane: $rowStride для $width пикселей"
+    }
+    val rowPadding = rowStride - expectedRowBytes
+    val buffer = plane.buffer
+    require(buffer.remaining() >= rowStride * height) {
+        "Недостаточно данных Plane: remaining=${buffer.remaining()}, " +
+            "required=${rowStride * height}"
+    }
     val bitmap = Bitmap.createBitmap(
         width + rowPadding / pixelStride,
         height,
         Bitmap.Config.ARGB_8888,
     )
-    bitmap.copyPixelsFromBuffer(plane.buffer)
+    bitmap.copyPixelsFromBuffer(buffer)
     return if (rowPadding == 0) {
         bitmap
     } else {
