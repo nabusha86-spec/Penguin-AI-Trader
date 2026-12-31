@@ -21,8 +21,8 @@ android {
         applicationId = "com.penguinaitrader"
         minSdk = 34
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.6.4"
+        versionCode = 12
+        versionName = "0.1.6.5"
     }
 
     buildTypes {

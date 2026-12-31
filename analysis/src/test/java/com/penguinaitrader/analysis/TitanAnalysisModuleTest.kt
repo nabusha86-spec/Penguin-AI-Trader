@@ -21,5 +21,15 @@ class TitanAnalysisModuleTest {
             .readText()
         assertTrue("TitanEngine" in source)
         assertTrue("BitmapFactory" in source)
+        assertTrue("Penguin" !in source)
+        assertTrue("ChatLlm" !in source)
+    }
+
+    @Test
+    fun scanConfigurationContainsRequiredOptions() {
+        val source = File("../ui/src/main/java/com/penguinaitrader/ui/MainActivity.kt")
+            .readText()
+        assertTrue("listOf(\"5\", \"10\", \"15\", \"20\")" in source)
+        assertTrue("listOf(\"5\", \"10\", \"20\")" in source)
     }
 }
