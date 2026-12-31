@@ -84,7 +84,8 @@ public partial class MainWindow : Window
                 framePaths.Add(path);
                 ScanProgress.Value = (i + 1) * 100d / frameCount;
                 ScanStatus.Text = $"Кадр {i + 1} из {frameCount}";
-                await Task.Delay(interval);
+                if (i + 1 < frameCount)
+                    await Task.Delay(interval);
             }
 
             ScanStatus.Text = "Анализ последовательности...";
