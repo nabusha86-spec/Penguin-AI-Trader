@@ -109,7 +109,7 @@ class FloatingOverlayController(
             }
         }
         val title = TextView(context).apply {
-            text = "PENGUIN AI"
+            text = "TITAN ENGINE"
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 14f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)

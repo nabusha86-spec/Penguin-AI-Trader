@@ -12,7 +12,11 @@ enum class AnalysisModuleState {
 data class AnalysisResult(
     val direction: String? = null,
     val confidencePercent: Double? = null,
+    val buyPercent: Double? = null,
+    val sellPercent: Double? = null,
+    val trend: String? = null,
     val explanation: String? = null,
+    val signals: List<String> = emptyList(),
     val receivedAtMillis: Long? = null,
     var diagnostics: AnalysisDiagnostics? = null,
 )

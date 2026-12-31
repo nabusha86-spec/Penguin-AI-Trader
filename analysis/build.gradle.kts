@@ -15,7 +15,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":ai"))
     testImplementation(kotlin("test"))
 }
 

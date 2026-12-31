@@ -21,7 +21,6 @@ include(
     ":overlay",
     ":capture",
     ":image",
-    ":ai",
     ":analysis",
     ":statistics",
 )

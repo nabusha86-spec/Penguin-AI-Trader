@@ -1,6 +1,5 @@
 package com.penguinaitrader.ui
 
-import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,9 +31,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
-import com.penguinaitrader.ai.ChatLlmPenguinVlEngine
-import com.penguinaitrader.ai.PenguinVlModelManager
-import com.penguinaitrader.analysis.PenguinVlAnalysisModule
+import com.penguinaitrader.analysis.TitanAnalysisModule
 import com.penguinaitrader.capture.ScanHistoryStore
 import com.penguinaitrader.capture.ScanRecord
 import com.penguinaitrader.capture.AnalysisState
@@ -72,10 +69,12 @@ class TerminalForegroundService : Service() {
     private var scanStartMillis = 0L
     private var scanEndMillis = 0L
     private var framesCaptured = 0
+    private var targetFrames = 0
     private var captureDirectory: File? = null
     private var selectionView: View? = null
     private var settingsPair = "EUR/USD"
     private var settingsDuration = 20
+    private var settingsFrameCount = 10
     private var settingsMarket = "REGULAR"
     private var settingsExpiry = "1 минута"
     private var consecutiveFrameMisses = 0
@@ -86,8 +85,8 @@ class TerminalForegroundService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var capturePreparationRunnable: Runnable? = null
     private var capturePreparationDeadlineMillis = 0L
-    private lateinit var modelManager: PenguinVlModelManager
-    private lateinit var analysisModule: PenguinVlAnalysisModule
+    private lateinit var analysisModule: TitanAnalysisModule
+    private var captureIntervalMillis = 1_000L
 
     override fun onCreate() {
         super.onCreate()
@@ -102,13 +101,7 @@ class TerminalForegroundService : Service() {
         try {
             settingsStore = TerminalSettingsStore(this)
             historyStore = ScanHistoryStore(this)
-            modelManager = PenguinVlModelManager(
-                File(getExternalFilesDir(null) ?: filesDir, "models"),
-            )
-            analysisModule = PenguinVlAnalysisModule(
-                ChatLlmPenguinVlEngine(),
-                modelManager.modelFile,
-            )
+            analysisModule = TitanAnalysisModule()
             mediaProjectionManager =
                 getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -126,7 +119,7 @@ class TerminalForegroundService : Service() {
             )
             overlay?.show(scope)
         } catch (error: Throwable) {
-            android.util.Log.e("PenguinTerminal", "FloatingOverlayController failed", error)
+            android.util.Log.e("TitanEngine", "FloatingOverlayController failed", error)
             overlay?.hide()
             overlay = null
             TerminalStateStore.set(
@@ -139,11 +132,15 @@ class TerminalForegroundService : Service() {
             settingsStore.settings.collect { settings ->
                 settingsPair = settings.pair
                 settingsDuration = settings.scanDuration
+                settingsFrameCount = settings.frameCount
                 settingsMarket = settings.market
                 settingsExpiry = settings.expiry
                 overlay?.setStatusVisible(settings.showOverlayStatus)
                 TerminalStateStore.update {
-                    it.copy(scanDurationSeconds = settings.scanDuration)
+                    it.copy(
+                        scanDurationSeconds = settings.scanDuration,
+                        frameCount = settings.frameCount,
+                    )
                 }
             }
         }
@@ -153,12 +150,12 @@ class TerminalForegroundService : Service() {
             }
         }
         try {
-            prepareModel()
+            prepareEngine()
         } catch (error: Throwable) {
-            android.util.Log.e("PenguinTerminal", "Model preparation failed", error)
+            android.util.Log.e("TitanEngine", "Titan Engine preparation failed", error)
             TerminalStateStore.set(
                 TerminalStatus.ERROR,
-                "Ошибка подготовки Penguin-VL-2B: ${error.message ?: "неизвестная ошибка"}",
+                "Ошибка подготовки TITAN ENGINE: ${error.message ?: "неизвестная ошибка"}",
             )
         }
     }
@@ -349,7 +346,7 @@ class TerminalForegroundService : Service() {
             val projectionForDisplay = projection
                 ?: throw IllegalStateException("MediaProjection не получен")
             virtualDisplay = projectionForDisplay.createVirtualDisplay(
-                "PenguinAiTraderCapture",
+                "TitanEngineCapture",
                 width,
                 height,
                 metrics.densityDpi,
@@ -442,7 +439,7 @@ class TerminalForegroundService : Service() {
         releaseProjection()
         val exceptionDetails = error.toString()
         val message = "Ошибка захвата [$stage]: $exceptionDetails"
-        android.util.Log.e("PenguinTerminal", message, error)
+        android.util.Log.e("TitanEngine", message, error)
         TerminalStateStore.update {
             it.copy(
                 status = TerminalStatus.ERROR,
@@ -458,12 +455,14 @@ class TerminalForegroundService : Service() {
             return
         }
         if (scanActive) return
-        if (!modelManager.isInstalled()) {
-            showError("Модель Penguin-VL-2B ещё устанавливается")
-            return
-        }
-        scanStartMillis = SystemClock.elapsedRealtime()
+        val duration = settingsDuration.coerceIn(5, 20)
+        val frameCount = settingsFrameCount.coerceIn(5, 20)
+        val now = SystemClock.elapsedRealtime()
+        scanStartMillis = now
+        scanEndMillis = now + duration * 1000L
         framesCaptured = 0
+        targetFrames = frameCount
+        captureIntervalMillis = (duration * 1000L / frameCount).coerceAtLeast(250L)
         consecutiveFrameMisses = 0
         captureDirectory = File(
             getExternalFilesDir(null) ?: filesDir,
@@ -473,24 +472,48 @@ class TerminalForegroundService : Service() {
         TerminalStateStore.update {
             it.copy(
                 status = TerminalStatus.SCANNING,
-                message = "Захват выбранной области",
-                secondsRemaining = 0,
+                message = "Сканирование",
+                secondsRemaining = duration,
                 framesCaptured = 0,
                 selectedArea = area,
-                signalDirection = null,
-                signalConfidencePercent = null,
-                signalExplanation = null,
             )
         }
-        if (!captureOneFrame()) {
+        scheduleCaptureTick()
+    }
+
+    private fun scheduleCaptureTick() {
+        if (!scanActive) return
+        val remainingMillis = (scanEndMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        val secondsRemaining = ((remainingMillis + 999) / 1000).toInt()
+        val frameCaptured = captureOneFrame()
+        if (frameCaptured) {
+            consecutiveFrameMisses = 0
+        } else {
+            consecutiveFrameMisses++
+        }
+        TerminalStateStore.update {
+            it.copy(
+                secondsRemaining = secondsRemaining,
+                framesCaptured = framesCaptured,
+            )
+        }
+        if (consecutiveFrameMisses >= 3) {
             finishScan(
                 interrupted = true,
                 status = "ОШИБКА",
-                errorMessage = "Не удалось получить выбранную область графика",
+                errorMessage = "ImageReader не получил кадр три раза подряд",
             )
-            return
+        } else if (framesCaptured >= targetFrames) {
+            finishScan(interrupted = false, status = "КАДРЫ СОБРАНЫ")
+        } else if (remainingMillis <= 0) {
+            finishScan(
+                interrupted = true,
+                status = "ОШИБКА",
+                errorMessage = "Не удалось собрать выбранное количество кадров",
+            )
+        } else {
+            handler.postDelayed(::scheduleCaptureTick, captureIntervalMillis)
         }
-        finishScan(interrupted = false, status = "СКАНИРОВАН")
     }
 
     private fun captureOneFrame(): Boolean {
@@ -498,32 +521,23 @@ class TerminalForegroundService : Service() {
         val area = TerminalStateStore.state.value.selectedArea ?: return false
 
         val image = reader.acquireLatestImage() ?: return false
+        val captureStarted = SystemClock.elapsedRealtime()
         var bitmap: Bitmap? = null
         var crop: Bitmap? = null
         try {
-            android.util.Log.i(
-                "PenguinVlDiagnostics",
-                "imageAcquired width=${image.width} height=${image.height}",
-            )
             bitmap = image.toBitmap()
             crop = cropBitmap(bitmap, area)
-            android.util.Log.i(
-                "PenguinVlDiagnostics",
-                "bitmapPrepared source=${bitmap.width}x${bitmap.height} " +
-                    "crop=${crop.width}x${crop.height}",
-            )
             val directory = captureDirectory ?: return false
             val file = File(directory, "frame_%04d.png".format(framesCaptured + 1))
             val saved = FileOutputStream(file).use { output ->
                 crop.compress(Bitmap.CompressFormat.PNG, 100, output)
             }
-            android.util.Log.i(
-                "PenguinVlDiagnostics",
-                "pngPrepared path=${file.absolutePath} bytes=${file.length()} " +
-                    "saved=$saved",
-            )
             if (!saved) return false
             framesCaptured++
+            android.util.Log.i(
+                "TitanEngine",
+                "bitmapToPngMs=${SystemClock.elapsedRealtime() - captureStarted} frame=$framesCaptured",
+            )
             return true
         } finally {
             crop?.recycle()
@@ -553,7 +567,7 @@ class TerminalForegroundService : Service() {
                 message = if (status == "ОШИБКА") {
                     errorMessage ?: "Ошибка захвата"
                 } else {
-                    "PENGUIN-VL АНАЛИЗИРУЕТ ВЫБРАННУЮ ОБЛАСТЬ"
+                    "КАДРЫ СОБРАНЫ\nАНАЛИЗ TITAN ENGINE"
                 },
                 secondsRemaining = 0,
                 framesCaptured = framesCaptured,
@@ -582,60 +596,44 @@ class TerminalForegroundService : Service() {
         }
         scope.launch(Dispatchers.IO) {
             try {
-                val image = frames.firstOrNull()?.let(::File)
-                    ?: throw IllegalStateException("Нет реального PNG-кадра для анализа")
-                val memory = ActivityManager.MemoryInfo().also {
-                    (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
-                }
-                val requiredMemoryBytes = modelManager.modelFile.length() + 512L * 1024L * 1024L
-                android.util.Log.i(
-                    "PenguinVlDiagnostics",
-                    "scanStart frames=${frames.size} pngBytes=${image.length()} " +
-                        "pngPath=${image.absolutePath} availMem=${memory.availMem} " +
-                        "requiredMem=$requiredMemoryBytes",
-                )
-                if (memory.availMem < requiredMemoryBytes) {
-                    throw OutOfMemoryError(
-                        "Недостаточно доступной памяти для Penguin-VL-2B " +
-                            "(доступно ${memory.availMem / 1024 / 1024} МБ)",
-                    )
-                }
                 val inferenceStarted = SystemClock.elapsedRealtime()
-                android.util.Log.i(
-                    "PenguinVlDiagnostics",
-                    "jniStart modelBytes=${modelManager.modelFile.length()} " +
-                        "imageBytes=${image.length()}",
-                )
                 val result = analysisModule.analyze(frames)
                 val elapsedMillis = SystemClock.elapsedRealtime() - inferenceStarted
                 val memoryAfter = Debug.MemoryInfo()
                 Debug.getMemoryInfo(memoryAfter)
                 val direction = requireNotNull(result.direction)
-                val confidence = requireNotNull(result.confidencePercent)
+                val buyPercent = requireNotNull(result.buyPercent)
+                val sellPercent = requireNotNull(result.sellPercent)
+                val trend = requireNotNull(result.trend)
                 val explanation = requireNotNull(result.explanation)
+                val signalLabel = if (direction == "BUY") {
+                    "BUY — ВВЕРХ — ПОКУПКА"
+                } else {
+                    "SELL — ВНИЗ — ПРОДАЖА"
+                }
+                val signs = result.signals.joinToString("\n") { "• $it" }
                 android.util.Log.i(
-                    "PenguinVlDiagnostics",
+                    "TitanEngine",
                     "runtime=${result.diagnostics?.runtimeDiagnostics} " +
                         "elapsedMs=$elapsedMillis pssKb=${memoryAfter.totalPss} " +
-                        "direction=$direction confidence=$confidence " +
-                        "explanation=${explanation.take(160)}",
+                        "frames=${frames.size}",
                 )
                 TerminalStateStore.update {
                     it.copy(
                         status = TerminalStatus.COMPLETED,
-                        message = "$direction • уверенность ${"%.1f".format(confidence)}%",
+                        message = "$signalLabel\n" +
+                            "BUY ${"%.1f".format(buyPercent)}% • SELL ${"%.1f".format(sellPercent)}%\n" +
+                            "Тренд: $trend\n" +
+                            "$explanation\n" +
+                            "Признаки:\n$signs",
                         analysisState = AnalysisState.COMPLETED,
-                        signalDirection = direction,
-                        signalConfidencePercent = confidence,
-                        signalExplanation = explanation,
+                        analysisDirection = direction,
+                        buyPercent = buyPercent,
+                        sellPercent = sellPercent,
+                        analysisExplanation = explanation,
                     )
                 }
             } catch (error: Throwable) {
-                android.util.Log.e(
-                    "PenguinVlDiagnostics",
-                    "Inference failed: ${error.javaClass.simpleName}: ${error.message}",
-                    error,
-                )
                 TerminalStateStore.update {
                     it.copy(
                         status = TerminalStatus.ERROR,
@@ -647,40 +645,12 @@ class TerminalForegroundService : Service() {
         }
     }
 
-    private fun prepareModel() {
-        if (modelManager.isInstalled()) {
-            TerminalStateStore.update {
-                it.copy(analysisState = AnalysisState.READY)
-            }
-            return
-        }
+    private fun prepareEngine() {
         TerminalStateStore.update {
-            it.copy(analysisState = AnalysisState.LOADING)
-        }
-        scope.launch(Dispatchers.IO) {
-            try {
-                modelManager.download().collect { progress ->
-                    TerminalStateStore.update {
-                        it.copy(
-                            message = "Установка Penguin-VL-2B: ${progress.percent}%",
-                            analysisState = AnalysisState.LOADING,
-                        )
-                    }
-                }
-                TerminalStateStore.update {
-                    it.copy(
-                        message = "Модель Penguin-VL-2B установлена",
-                        analysisState = AnalysisState.READY,
-                    )
-                }
-            } catch (error: Throwable) {
-                TerminalStateStore.update {
-                    it.copy(
-                        message = "Не удалось установить модель: ${error.message}",
-                        analysisState = AnalysisState.ERROR,
-                    )
-                }
-            }
+            it.copy(
+                message = "TITAN ENGINE готов к локальному анализу",
+                analysisState = AnalysisState.READY,
+            )
         }
     }
 
@@ -832,7 +802,7 @@ class TerminalForegroundService : Service() {
         foregroundStarted = true
         true
     } catch (error: Throwable) {
-        android.util.Log.e("PenguinTerminal", "Foreground service startup failed", error)
+        android.util.Log.e("TitanEngine", "Foreground service startup failed", error)
         TerminalStateStore.set(
             TerminalStatus.ERROR,
             "Не удалось запустить службу: ${error.message ?: "неизвестная ошибка"}",
@@ -841,7 +811,7 @@ class TerminalForegroundService : Service() {
     }
 
     private fun handleInitializationFailure(message: String, error: Throwable) {
-        android.util.Log.e("PenguinTerminal", message, error)
+        android.util.Log.e("TitanEngine", message, error)
         initializationFailed = true
         TerminalStateStore.set(
             TerminalStatus.ERROR,
@@ -853,7 +823,7 @@ class TerminalForegroundService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Penguin AI Trader",
+            "TITAN ENGINE",
             NotificationManager.IMPORTANCE_LOW,
         )
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -870,7 +840,7 @@ class TerminalForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("PENGUIN AI TRADER — ТЕРМИНАЛ РАБОТАЕТ")
+            .setContentTitle("TITAN ENGINE — АНАЛИЗ ГОТОВ")
             .setContentText("Терминал готов к ручному сканированию")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
@@ -885,7 +855,7 @@ class TerminalForegroundService : Service() {
         (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        const val CHANNEL_ID = "penguin_terminal"
+        const val CHANNEL_ID = "titan_engine"
         const val NOTIFICATION_ID = 1001
         const val FIRST_FRAME_TIMEOUT_MILLIS = 10_000L
         const val FIRST_FRAME_POLL_INTERVAL_MILLIS = 50L

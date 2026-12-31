@@ -8,16 +8,26 @@ android {
     namespace = "com.penguinaitrader"
     compileSdk = 35
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("/home/codespace/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.penguinaitrader"
         minSdk = 34
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 11
+        versionName = "0.1.6.4"
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
         }
     }
@@ -41,7 +51,6 @@ dependencies {
     implementation(project(":overlay"))
     implementation(project(":capture"))
     implementation(project(":image"))
-    implementation(project(":ai"))
     implementation(project(":analysis"))
     implementation(project(":statistics"))
     implementation(libs.androidx.core.ktx)

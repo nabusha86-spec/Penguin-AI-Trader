@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         handleCaptureRequest(intent)
         setContent {
-            PenguinAiTraderTheme {
+            TitanEngineTheme {
                 AppNavigation(
                     context = this,
                     settingsStore = settingsStore,
@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
         try {
             startForegroundService(intent)
         } catch (error: Throwable) {
-            android.util.Log.e("PenguinTerminal", "Unable to start foreground service", error)
+            android.util.Log.e("TitanEngine", "Unable to start foreground service", error)
             TerminalStateStore.set(
                 TerminalStatus.ERROR,
                 "Не удалось запустить торговую панель: ${error.message ?: "неизвестная ошибка"}",
@@ -203,7 +203,7 @@ private enum class Screen {
 }
 
 @Composable
-private fun PenguinAiTraderTheme(content: @Composable () -> Unit) {
+private fun TitanEngineTheme(content: @Composable () -> Unit) {
     val darkColors = androidx.compose.material3.darkColorScheme(
         primary = Color(0xFF20C997),
         secondary = Color(0xFFFFC107),
@@ -260,6 +260,11 @@ private fun AppNavigation(
                         settingsStore.updateScanDuration(value)
                     }
                 },
+                onFrameCount = { value ->
+                    kotlinx.coroutines.MainScope().launch {
+                        settingsStore.updateFrameCount(value)
+                    }
+                },
             )
             Screen.SETTINGS -> SettingsScreen(
                 settings = settingsFlow,
@@ -278,6 +283,11 @@ private fun AppNavigation(
                 onDuration = { value ->
                     kotlinx.coroutines.MainScope().launch {
                         settingsStore.updateScanDuration(value)
+                    }
+                },
+                onFrameCount = { value ->
+                    kotlinx.coroutines.MainScope().launch {
+                        settingsStore.updateFrameCount(value)
                     }
                 },
                 onSounds = { value ->
@@ -327,6 +337,7 @@ private fun HomeScreen(
     onMarket: (String) -> Unit,
     onExpiry: (String) -> Unit,
     onDuration: (Int) -> Unit,
+    onFrameCount: (Int) -> Unit,
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -343,7 +354,7 @@ private fun HomeScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "PENGUIN AI TRADER",
+                    "TITAN ENGINE",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
@@ -360,11 +371,13 @@ private fun HomeScreen(
             pair = settings.pair,
             market = settings.market,
             expiry = settings.expiry,
-            duration = settings.scanDuration,
+            durationSeconds = settings.scanDuration,
+            frameCount = settings.frameCount,
             onPair = onPair,
             onMarket = onMarket,
             onExpiry = onExpiry,
             onDuration = onDuration,
+            onFrameCount = onFrameCount,
         )
         Button(
             onClick = onStart,
@@ -412,6 +425,21 @@ private fun StatusCard(terminal: TerminalState) {
                 )
                 Text("${terminal.secondsRemaining} сек • кадры ${terminal.framesCaptured}")
             }
+            if (terminal.analysisDirection != null && terminal.buyPercent != null &&
+                terminal.sellPercent != null
+            ) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    terminal.analysisDirection ?: "",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (terminal.analysisDirection == "BUY") Color(0xFF20C997)
+                    else Color(0xFFFF5252),
+                )
+                Text("BUY ${"%.1f".format(terminal.buyPercent)}%")
+                Text("SELL ${"%.1f".format(terminal.sellPercent)}%")
+                terminal.analysisExplanation?.let { Text(it) }
+            }
         }
     }
 }
@@ -421,18 +449,20 @@ private fun SelectionCard(
     pair: String,
     market: String,
     expiry: String,
-    duration: Int,
+    durationSeconds: Int,
+    frameCount: Int,
     onPair: (String) -> Unit,
     onMarket: (String) -> Unit,
     onExpiry: (String) -> Unit,
     onDuration: (Int) -> Unit,
+    onFrameCount: (Int) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF152338)),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("ТОРГОВЫЙ ТЕРМИНАЛ", style = MaterialTheme.typography.titleMedium)
+            Text("TITAN ENGINE", style = MaterialTheme.typography.titleMedium)
             ChoiceRow("Валютная пара", pair, listOf("EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "BTC/USD")) {
                 onPair(it)
             }
@@ -456,10 +486,15 @@ private fun SelectionCard(
                 listOf("10 секунд", "15 секунд", "30 секунд", "1 минута", "2 минуты", "3 минуты", "5 минут", "10 минут", "15 минут", "30 минут", "1 час"),
             ) { onExpiry(it) }
             ChoiceRow(
-                "Сканирование",
-                "$duration сек",
-                listOf("10", "15", "20", "30"),
+                "Длительность",
+                "$durationSeconds сек",
+                listOf("5", "10", "15", "20"),
             ) { onDuration(it.toInt()) }
+            ChoiceRow(
+                "Количество кадров",
+                "$frameCount",
+                listOf("5", "10", "20"),
+            ) { onFrameCount(it.toInt()) }
         }
     }
 }
@@ -496,6 +531,7 @@ private fun SettingsScreen(
     onMarket: (String) -> Unit,
     onExpiry: (String) -> Unit,
     onDuration: (Int) -> Unit,
+    onFrameCount: (Int) -> Unit,
     onSounds: (Boolean) -> Unit,
     onOverlayStatus: (Boolean) -> Unit,
     onOverlayAlwaysVisible: (Boolean) -> Unit,
@@ -510,11 +546,13 @@ private fun SettingsScreen(
             pair = settings.pair,
             market = settings.market,
             expiry = settings.expiry,
-            duration = settings.scanDuration,
+            durationSeconds = settings.scanDuration,
+            frameCount = settings.frameCount,
             onPair = onPair,
             onMarket = onMarket,
             onExpiry = onExpiry,
             onDuration = onDuration,
+            onFrameCount = onFrameCount,
         )
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF152338))) {
             Row(

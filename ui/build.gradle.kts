@@ -17,7 +17,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":ai"))
     implementation(project(":capture"))
     implementation(project(":overlay"))
     implementation(project(":statistics"))
