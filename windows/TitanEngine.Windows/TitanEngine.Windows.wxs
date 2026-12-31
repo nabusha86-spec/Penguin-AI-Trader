@@ -1,0 +1,30 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="TITAN ENGINE Windows"
+           Manufacturer="Penguin AI Trader"
+           Version="1.0.0"
+           UpgradeCode="{B7F6C2B8-2C11-4B9E-91A9-FA7B5A20E0A1}"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer TITAN ENGINE version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER">
+        <Component Id="MainExecutable" Guid="{D3D1C69E-EA5B-4CBB-BB1C-CA9C2F3E15A8}">
+          <File Id="TitanEngineExe"
+                Source="windows/dist/TitanEngineWindows.exe"
+                KeyPath="yes">
+            <Shortcut Id="TitanEngineShortcut"
+                      Directory="DesktopFolder"
+                      Name="TITAN ENGINE"
+                      WorkingDirectory="INSTALLFOLDER"
+                      Advertise="no" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="TITAN ENGINE" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+  </Package>
+</Wix>

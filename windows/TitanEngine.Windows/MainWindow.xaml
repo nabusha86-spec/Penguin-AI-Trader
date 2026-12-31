@@ -1,0 +1,73 @@
+<Window x:Class="TitanEngine.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TITAN ENGINE — Windows" Height="720" Width="1180"
+        WindowStartupLocation="CenterScreen" Background="#101316">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="White" />
+      <Setter Property="Background" Value="#20272D" />
+      <Setter Property="BorderBrush" Value="#39444C" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Resources>
+  <Grid Margin="22">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="2*" />
+      <ColumnDefinition Width="3*" />
+    </Grid.ColumnDefinitions>
+    <StackPanel Grid.Column="0" Margin="0,0,18,0">
+      <TextBlock Text="TITAN ENGINE" FontSize="32" FontWeight="Bold" Foreground="#39D98A" />
+      <TextBlock Text="Локальный анализ торгового графика" Foreground="#95A1AA" Margin="0,4,0,22" />
+      <TextBlock Text="ИСТОЧНИК" Foreground="#95A1AA" FontWeight="Bold" />
+      <ComboBox x:Name="SourceCombo" Margin="0,8,0,16" SelectedIndex="0">
+        <ComboBoxItem Content="Экран компьютера" />
+        <ComboBoxItem Content="Экран Android через ADB" />
+      </ComboBox>
+      <TextBlock Text="ПРОДОЛЖИТЕЛЬНОСТЬ" Foreground="#95A1AA" FontWeight="Bold" />
+      <ComboBox x:Name="DurationCombo" Margin="0,8,0,16" SelectedIndex="1">
+        <ComboBoxItem Content="5 секунд" />
+        <ComboBoxItem Content="10 секунд" />
+        <ComboBoxItem Content="15 секунд" />
+        <ComboBoxItem Content="20 секунд" />
+      </ComboBox>
+      <TextBlock Text="КОЛИЧЕСТВО СКРИНОШОТОВ" Foreground="#95A1AA" FontWeight="Bold" />
+      <ComboBox x:Name="FramesCombo" Margin="0,8,0,22" SelectedIndex="1">
+        <ComboBoxItem Content="5" />
+        <ComboBoxItem Content="10" />
+        <ComboBoxItem Content="20" />
+      </ComboBox>
+      <Button x:Name="SelectButton" Content="ВЫДЕЛИТЬ ОБЛАСТЬ" Click="SelectButton_Click" />
+      <Button x:Name="ScanButton" Content="НАЧАТЬ СКАНИРОВАНИЕ" Margin="0,10,0,0"
+              Background="#176B45" Click="ScanButton_Click" />
+      <TextBlock x:Name="SelectionStatus" Text="Область не выбрана" Foreground="#95A1AA"
+                 Margin="0,12,0,0" TextWrapping="Wrap" />
+      <ProgressBar x:Name="ScanProgress" Height="10" Margin="0,18,0,0" Minimum="0" Maximum="100" />
+      <TextBlock x:Name="ScanStatus" Text="Готов к сканированию" Foreground="#95A1AA" Margin="0,8,0,0" />
+    </StackPanel>
+    <Border Grid.Column="1" Background="#171C20" BorderBrush="#39444C" BorderThickness="1" CornerRadius="8" Padding="26">
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="РЕЗУЛЬТАТ TITAN ENGINE" Foreground="#95A1AA" FontWeight="Bold"
+                   HorizontalAlignment="Center" />
+        <TextBlock x:Name="DirectionText" Text="—" FontSize="52" FontWeight="Bold"
+                   Foreground="#39D98A" HorizontalAlignment="Center" Margin="0,18,0,8" />
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition />
+            <ColumnDefinition />
+          </Grid.ColumnDefinitions>
+          <TextBlock x:Name="BuyText" Text="BUY 0%" Foreground="#39D98A" FontSize="24"
+                     FontWeight="Bold" HorizontalAlignment="Center" />
+          <TextBlock x:Name="SellText" Grid.Column="1" Text="SELL 0%" Foreground="#F05D67"
+                     FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" />
+        </Grid>
+        <TextBlock x:Name="ExplanationText" Text="Выберите область графика и запустите сканирование."
+                   Foreground="#D5DDE2" TextAlignment="Center" TextWrapping="Wrap"
+                   FontSize="16" Margin="0,26,0,0" />
+        <TextBlock x:Name="TrendText" Text="" Foreground="#95A1AA" TextAlignment="Center"
+                   Margin="0,14,0,0" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>
