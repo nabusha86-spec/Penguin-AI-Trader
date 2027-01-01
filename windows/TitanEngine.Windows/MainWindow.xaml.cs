@@ -13,6 +13,9 @@ public partial class MainWindow : Window
         Path.Combine(Path.GetTempPath(), "TitanEngine", Guid.NewGuid().ToString("N"));
     private Rectangle? _selection;
     private bool _isScanning;
+    private CancellationTokenSource? _scanCancellation;
+    private double _savedLeft;
+    private double _savedTop;
 
     public MainWindow()
     {
@@ -21,11 +24,22 @@ public partial class MainWindow : Window
 
     private void SelectButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isScanning) return;
         var selector = new SelectionWindow();
-        if (selector.ShowDialog() == true)
+        Hide();
+        try
         {
-            _selection = selector.SelectedRegion;
-            SelectionStatus.Text = $"Область: {_selection.Value.Width} × {_selection.Value.Height}";
+            if (selector.ShowDialog() == true)
+            {
+                _selection = selector.SelectedRegion;
+                SelectionStatus.Text = $"Область: {_selection.Value.Width} × {_selection.Value.Height}";
+            }
+        }
+        finally
+        {
+            Show();
+            Activate();
+            Topmost = true;
         }
     }
 
@@ -40,10 +54,15 @@ public partial class MainWindow : Window
         }
 
         _isScanning = true;
+        _scanCancellation = new CancellationTokenSource();
+        var cancellationToken = _scanCancellation.Token;
         ScanButton.IsEnabled = false;
         SelectButton.IsEnabled = false;
+        StopButton.IsEnabled = true;
         ScanProgress.Value = 0;
         ScanStatus.Text = "Сканирование...";
+        StatusIndicator.Text = "СКАНИРУЮ";
+        StatusIndicator.Foreground = System.Windows.Media.Brushes.DeepSkyBlue;
         Directory.CreateDirectory(_tempDirectory);
 
         foreach (var file in Directory.EnumerateFiles(_tempDirectory))
@@ -69,10 +88,11 @@ public partial class MainWindow : Window
             var interval = TimeSpan.FromMilliseconds((double)duration * 1000 / frameCount);
             for (var i = 0; i < frameCount; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Bitmap frame;
                 if (useAdb)
                 {
-                    using var fullScreen = await CaptureAndroidFrameAsync();
+                    using var fullScreen = await CaptureAndroidFrameAsync(cancellationToken);
                     frame = CaptureSelectedAndroidFrame(fullScreen);
                 }
                 else
@@ -85,11 +105,14 @@ public partial class MainWindow : Window
                 ScanProgress.Value = (i + 1) * 100d / frameCount;
                 ScanStatus.Text = $"Кадр {i + 1} из {frameCount}";
                 if (i + 1 < frameCount)
-                    await Task.Delay(interval);
+                    await Task.Delay(interval, cancellationToken);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             ScanStatus.Text = "Анализ последовательности...";
+            StatusIndicator.Text = "АНАЛИЗИРУЮ";
             var result = await new TitanEngine.Core.TitanEngine().AnalyzeFilesAsync(framePaths);
+            cancellationToken.ThrowIfCancellationRequested();
             DirectionText.Text = result.Direction;
             DirectionText.Foreground = result.Direction == "BUY"
                 ? System.Windows.Media.Brushes.LimeGreen
@@ -99,18 +122,76 @@ public partial class MainWindow : Window
             ExplanationText.Text = result.Explanation;
             TrendText.Text = result.Trend;
             ScanStatus.Text = "Сканирование завершено";
+            StatusIndicator.Text = "ГОТОВ";
+            StatusIndicator.Foreground = System.Windows.Media.Brushes.Gray;
+        }
+        catch (OperationCanceledException)
+        {
+            ScanStatus.Text = "Сканирование остановлено";
+            StatusIndicator.Text = "ОСТАНОВЛЕН";
+            StatusIndicator.Foreground = System.Windows.Media.Brushes.Orange;
         }
         catch (Exception ex)
         {
             ScanStatus.Text = "Ошибка анализа";
             ExplanationText.Text = ex.Message;
+            StatusIndicator.Text = "ОШИБКА";
+            StatusIndicator.Foreground = System.Windows.Media.Brushes.IndianRed;
         }
         finally
         {
             _isScanning = false;
+            _scanCancellation?.Dispose();
+            _scanCancellation = null;
             ScanButton.IsEnabled = true;
             SelectButton.IsEnabled = true;
+            StopButton.IsEnabled = false;
         }
+    }
+
+    private void StopButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isScanning) return;
+        StopButton.IsEnabled = false;
+        ScanStatus.Text = "Остановка...";
+        _scanCancellation?.Cancel();
+    }
+
+    private void TitleBar_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed)
+            DragMove();
+    }
+
+    private void MinimizeButton_Click(object sender, RoutedEventArgs e)
+    {
+        _savedLeft = Left;
+        _savedTop = Top;
+        WindowState = WindowState.Minimized;
+    }
+
+    private void RestoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            WindowState = WindowState.Normal;
+            Width = 340;
+            Height = 390;
+            Left = _savedLeft;
+            Top = _savedTop;
+        }
+        else
+        {
+            _savedLeft = Left;
+            _savedTop = Top;
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        _scanCancellation?.Cancel();
+        Close();
     }
 
     private Bitmap CaptureDesktopFrame()
@@ -123,7 +204,7 @@ public partial class MainWindow : Window
         return bitmap;
     }
 
-    private static async Task<Bitmap> CaptureAndroidFrameAsync()
+    private static async Task<Bitmap> CaptureAndroidFrameAsync(CancellationToken cancellationToken)
     {
         var output = Path.Combine(Path.GetTempPath(), $"titan-adb-{Guid.NewGuid():N}.png");
         var process = Process.Start(new ProcessStartInfo
@@ -135,14 +216,27 @@ public partial class MainWindow : Window
             CreateNoWindow = true
         }) ?? throw new InvalidOperationException("Не удалось запустить ADB");
 
-        await using var file = File.Create(output);
-        await process.StandardOutput.BaseStream.CopyToAsync(file);
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException("ADB не получил изображение экрана смартфона");
-        var bitmap = new Bitmap(output);
-        File.Delete(output);
-        return bitmap;
+        try
+        {
+            await using var file = File.Create(output);
+            await process.StandardOutput.BaseStream.CopyToAsync(file, cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException("ADB не получил изображение экрана смартфона");
+            var bitmap = new Bitmap(output);
+            File.Delete(output);
+            return bitmap;
+        }
+        catch
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            File.Delete(output);
+            throw;
+        }
     }
 
     private Bitmap CaptureSelectedAndroidFrame(Bitmap fullScreen)

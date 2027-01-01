@@ -13,15 +13,15 @@ RequestExecutionLevel admin
 
 Section "TITAN ENGINE"
   SetOutPath "$INSTDIR"
-  File "..\dist\TitanEngineWindows.exe"
+  File "..\dist\TitanEngine-Windows-x64-Portable.exe"
   CreateDirectory "$SMPROGRAMS\TITAN ENGINE"
-  CreateShortCut "$SMPROGRAMS\TITAN ENGINE\TITAN ENGINE.lnk" "$INSTDIR\TitanEngineWindows.exe"
-  CreateShortCut "$DESKTOP\TITAN ENGINE.lnk" "$INSTDIR\TitanEngineWindows.exe"
+  CreateShortCut "$SMPROGRAMS\TITAN ENGINE\TITAN ENGINE.lnk" "$INSTDIR\TitanEngine-Windows-x64-Portable.exe"
+  CreateShortCut "$DESKTOP\TITAN ENGINE.lnk" "$INSTDIR\TitanEngine-Windows-x64-Portable.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$INSTDIR\TitanEngineWindows.exe"
+  Delete "$INSTDIR\TitanEngine-Windows-x64-Portable.exe"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\TITAN ENGINE\TITAN ENGINE.lnk"
   Delete "$DESKTOP\TITAN ENGINE.lnk"
