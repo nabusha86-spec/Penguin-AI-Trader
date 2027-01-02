@@ -21,6 +21,7 @@ public sealed class BinodexBrowserBridge : IAsyncDisposable
     public event EventHandler<BinodexObservedData>? ObservedData;
     public event EventHandler<BinodexTabState>? TabStateChanged;
     public event EventHandler<string>? StatusChanged;
+    public event EventHandler<BinodexTradeConfirmation>? TradeConfirmation;
 
     public BinodexBrowserBridge()
     {
@@ -155,13 +156,17 @@ public sealed class BinodexBrowserBridge : IAsyncDisposable
                     && expiryProperty.ValueKind == JsonValueKind.Number
                         ? expiryProperty.GetInt32()
                         : (int?)null;
+                var timeframe = root.TryGetProperty("timeframeSeconds", out var timeframeProperty)
+                    && timeframeProperty.ValueKind == JsonValueKind.Number
+                        ? timeframeProperty.GetInt32()
+                        : (int?)null;
                 var price = root.TryGetProperty("price", out var priceProperty)
                     && priceProperty.ValueKind == JsonValueKind.Number
                         ? priceProperty.GetDouble()
                         : (double?)null;
                 var buttons = ParseButtons(root);
                 TabStateChanged?.Invoke(this, new BinodexTabState(
-                    url, title, pair, expiry, price, buttons));
+                    url, title, pair, expiry, timeframe, price, buttons));
                 StatusChanged?.Invoke(this, "BINODEX CONNECTED");
             }
             else if (type == "websocket-frame")
@@ -175,6 +180,21 @@ public sealed class BinodexBrowserBridge : IAsyncDisposable
                 if (payload.Length > 0)
                     ObservedData?.Invoke(this, new BinodexObservedData(
                         socketUrl, payload, "Browser extension", DateTimeOffset.UtcNow));
+            }
+            else if (type == "trade-confirmation")
+            {
+                var actionId = root.TryGetProperty("actionId", out var actionProperty)
+                    ? actionProperty.GetString() ?? ""
+                    : "";
+                var direction = root.TryGetProperty("direction", out var directionProperty)
+                    ? directionProperty.GetString() ?? ""
+                    : "";
+                var ok = root.TryGetProperty("ok", out var okProperty) && okProperty.GetBoolean();
+                var reason = root.TryGetProperty("reason", out var reasonProperty)
+                    ? reasonProperty.GetString()
+                    : null;
+                TradeConfirmation?.Invoke(this, new BinodexTradeConfirmation(
+                    actionId, direction, ok, reason, DateTimeOffset.UtcNow));
             }
         }
         catch (JsonException)

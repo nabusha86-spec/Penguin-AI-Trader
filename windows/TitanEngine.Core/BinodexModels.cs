@@ -17,6 +17,7 @@ public sealed record BinodexTabState(
     string Title,
     string? Pair,
     int? ExpirySeconds,
+    int? TimeframeSeconds,
     double? Price,
     IReadOnlyList<BinodexBrowserButton> Buttons);
 
@@ -34,8 +35,80 @@ public sealed record BinodexObservedData(
     string Source,
     DateTimeOffset ObservedAt);
 
+public sealed record BinodexTradeConfirmation(
+    string ActionId,
+    string Direction,
+    bool Ok,
+    string? Reason,
+    DateTimeOffset ObservedAt);
+
+public sealed record BinodexMarketFrame(
+    double? Price,
+    double? Open,
+    double? High,
+    double? Low,
+    double? Close,
+    double? Volume,
+    DateTimeOffset? Time,
+    int? TimeframeSeconds,
+    string? Pair);
+
 public sealed class BinodexDataParser
 {
+    public static BinodexMarketFrame? ParseMarketFrame(BinodexObservedData observed)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(observed.Payload);
+            var root = document.RootElement;
+            var pair = FindString(root, "pair", "symbol", "asset", "instrument", "ticker");
+            var time = FindTimestamp(root, "timestamp", "time", "serverTime", "date",
+                "start", "openTime", "candleTime");
+            var timeframe = FindInteger(root, "timeframe", "timeframeSeconds",
+                "intervalSeconds", "period");
+            var price = FindNumber(root, "price", "current", "value", "bid", "ask", "rate",
+                "last");
+            var open = FindNumber(root, "open", "o");
+            var high = FindNumber(root, "high", "h");
+            var low = FindNumber(root, "low", "l");
+            var close = FindNumber(root, "close", "c");
+            var volume = FindNumber(root, "volume", "vol", "v");
+
+            if (open is null || high is null || low is null || close is null)
+            {
+                foreach (var array in EnumerateArrays(root))
+                {
+                    var values = array.EnumerateArray().ToArray();
+                    if (values.Length < 5)
+                        continue;
+                    var numberValues = values.Take(6)
+                        .Select(TryReadNumber)
+                        .ToArray();
+                    if (numberValues.Take(5).Any(x => x is null))
+                        continue;
+                    time ??= TryReadTimestamp(values[0]);
+                    open ??= numberValues[1];
+                    high ??= numberValues[2];
+                    low ??= numberValues[3];
+                    close ??= numberValues[4];
+                    volume ??= numberValues.ElementAtOrDefault(5);
+                    break;
+                }
+            }
+
+            if (price is null && close is not null)
+                price = close;
+            if (price is null && open is null)
+                return null;
+            return new BinodexMarketFrame(price, open, high, low, close, volume,
+                time ?? observed.ObservedAt, timeframe, pair);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     public static BinodexMarketSnapshot? Parse(BinodexObservedData observed)
     {
         if (string.IsNullOrWhiteSpace(observed.Payload))
@@ -162,5 +235,44 @@ public sealed class BinodexDataParser
             foreach (var nested in Enumerate(item))
                 yield return nested;
         }
+    }
+
+    private static IEnumerable<JsonElement> EnumerateArrays(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            yield return element;
+            foreach (var item in element.EnumerateArray())
+            foreach (var nested in EnumerateArrays(item))
+                yield return nested;
+        }
+        else if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            foreach (var nested in EnumerateArrays(property.Value))
+                yield return nested;
+        }
+    }
+
+    private static double? TryReadNumber(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out var number))
+            return number;
+        if (element.ValueKind == JsonValueKind.String &&
+            double.TryParse(element.GetString(), out number))
+            return number;
+        return null;
+    }
+
+    private static DateTimeOffset? TryReadTimestamp(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var number))
+            return number > 10_000_000_000
+                ? DateTimeOffset.FromUnixTimeMilliseconds(number)
+                : DateTimeOffset.FromUnixTimeSeconds(number);
+        if (element.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(element.GetString(), out var parsed))
+            return parsed;
+        return null;
     }
 }

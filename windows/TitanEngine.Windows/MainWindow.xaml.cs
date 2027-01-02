@@ -15,14 +15,22 @@ public partial class MainWindow : Window
     private readonly BinodexBrowserBridge _binodexBridge = new();
     private readonly DispatcherTimer _binodexTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly List<double> _processingSamples = new();
+    private readonly BinodexCandleAnalyzer _candleAnalyzer = new();
+    private readonly BinodexSignalHistory _signalHistory = new();
     private Rectangle? _selection;
     private bool _isScanning;
     private bool _autoMode;
     private bool _autoEntryMode;
     private DateTimeOffset? _lastEntryAt;
     private DateTimeOffset? _intervalEnd;
+    private DateTimeOffset? _lastSignalAt;
+    private string? _lastSignalIntervalKey;
     private string? _selectedPair;
     private int? _selectedExpirySeconds;
+    private int? _selectedTimeframeSeconds;
+    private double? _currentPrice;
+    private BinodexCandleSignal? _latestSignal;
+    private DateTimeOffset? _lastCandleOpenTime;
     private BinodexTabState? _latestTabState;
     private CancellationTokenSource? _autoCancellation;
     private CancellationTokenSource? _scanCancellation;
@@ -35,6 +43,7 @@ public partial class MainWindow : Window
         _binodexBridge.ObservedData += BinodexBridge_ObservedData;
         _binodexBridge.TabStateChanged += BinodexBridge_TabStateChanged;
         _binodexBridge.StatusChanged += BinodexBridge_StatusChanged;
+        _binodexBridge.TradeConfirmation += BinodexBridge_TradeConfirmation;
         _binodexTimer.Tick += BinodexTimer_Tick;
         _binodexTimer.Start();
         _ = StartBinodexBridgeAsync();
@@ -58,6 +67,15 @@ public partial class MainWindow : Window
         });
     }
 
+    private void BinodexBridge_TradeConfirmation(object? sender,
+        BinodexTradeConfirmation confirmation)
+    {
+        Dispatcher.Invoke(() =>
+            ScanStatus.Text = confirmation.Ok
+                ? $"Кнопка BINODEX подтверждена: {confirmation.Direction}; итог сделки не подтверждён"
+                : $"Вход отклонён: {confirmation.Reason ?? "не подтверждён"}");
+    }
+
     private void BinodexBridge_TabStateChanged(object? sender, BinodexTabState state)
     {
         Dispatcher.Invoke(() =>
@@ -66,6 +84,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(state.Pair))
                 _selectedPair = state.Pair;
             _selectedExpirySeconds = state.ExpirySeconds ?? _selectedExpirySeconds;
+            _selectedTimeframeSeconds = state.TimeframeSeconds ?? _selectedTimeframeSeconds;
             BinodexStatus.Text = "CONNECTED";
             BinodexStatus.Foreground = System.Windows.Media.Brushes.LimeGreen;
             UpdateBinodexDisplay();
@@ -74,6 +93,9 @@ public partial class MainWindow : Window
 
     private void BinodexBridge_ObservedData(object? sender, BinodexObservedData observed)
     {
+        var marketFrame = BinodexDataParser.ParseMarketFrame(observed);
+        if (marketFrame is not null)
+            Dispatcher.Invoke(() => ProcessMarketFrame(marketFrame));
         var snapshot = BinodexDataParser.Parse(observed);
         if (snapshot is null)
             return;
@@ -81,6 +103,8 @@ public partial class MainWindow : Window
         {
             if (!string.IsNullOrWhiteSpace(snapshot.Pair) && snapshot.Pair != "—")
                 _selectedPair = snapshot.Pair;
+            if (snapshot.Price is not null)
+                _currentPrice = snapshot.Price;
             if (snapshot.Price is not null)
                 BinodexPairPrice.Text =
                     $"Пара: {_selectedPair ?? snapshot.Pair}  Цена: {snapshot.Price.Value:F5}";
@@ -92,6 +116,52 @@ public partial class MainWindow : Window
         });
     }
 
+    private void ProcessMarketFrame(BinodexMarketFrame frame)
+    {
+        if (frame.Pair is not null)
+            _selectedPair = frame.Pair;
+        if (frame.Price is not null)
+            _currentPrice = frame.Price;
+        if (frame.TimeframeSeconds is not null)
+            _selectedTimeframeSeconds = frame.TimeframeSeconds;
+
+        var time = frame.Time ?? DateTimeOffset.UtcNow;
+        var timeframe = frame.TimeframeSeconds ?? _selectedTimeframeSeconds ?? 60;
+        var openSeconds = time.ToUnixTimeSeconds() -
+            Math.Abs(time.ToUnixTimeSeconds()) % timeframe;
+        _intervalEnd = DateTimeOffset.FromUnixTimeSeconds(openSeconds)
+            .AddSeconds(timeframe);
+        if (frame.Price is not null)
+            _candleAnalyzer.AddTick(time, frame.Price.Value);
+        if (frame.Open is not null && frame.High is not null &&
+            frame.Low is not null && frame.Close is not null)
+        {
+            var openTime = DateTimeOffset.FromUnixTimeSeconds(openSeconds);
+            _candleAnalyzer.AddCandle(new BinodexCandle(
+                openTime,
+                openTime.AddSeconds(timeframe),
+                frame.Open.Value,
+                frame.High.Value,
+                frame.Low.Value,
+                frame.Close.Value,
+                frame.Volume ?? 0,
+                frame.Time is not null && frame.Time.Value >= openTime.AddSeconds(timeframe)));
+            if (_lastCandleOpenTime is not null &&
+                openTime > _lastCandleOpenTime &&
+                _latestSignal?.CurrentCandle is not null)
+            {
+                var actualDirection = frame.Close > frame.Open
+                    ? "BUY"
+                    : frame.Close < frame.Open ? "SELL" : "NEUTRAL";
+                _signalHistory.UpdateForecast(
+                    openTime, frame.Open.Value, actualDirection);
+                UpdateSignalAccuracy();
+            }
+            _lastCandleOpenTime = openTime;
+        }
+        UpdateBinodexDisplay();
+    }
+
     private void BinodexTimer_Tick(object? sender, EventArgs e)
     {
         if (_intervalEnd is null)
@@ -101,6 +171,9 @@ public partial class MainWindow : Window
             remaining = TimeSpan.Zero;
         BinodexExpiryTimer.Text =
             $"Экспирация: {_selectedExpirySeconds?.ToString() ?? "—"} сек  Таймер: {remaining:mm\\:ss}";
+        if (_selectedTimeframeSeconds is not null)
+            BinodexExpiryTimer.Text =
+                $"ТФ: {_selectedTimeframeSeconds} сек  До закрытия: {remaining:mm\\:ss}";
     }
 
     private void UpdateBinodexDisplay()
@@ -108,7 +181,7 @@ public partial class MainWindow : Window
         BinodexPairPrice.Text =
             $"Пара: {_selectedPair ?? "—"}  Цена: {_latestTabState?.Price?.ToString("F5") ?? "—"}";
         BinodexExpiryTimer.Text =
-            $"Экспирация: {_selectedExpirySeconds?.ToString() ?? "—"} сек  Таймер: —";
+            $"ТФ: {_selectedTimeframeSeconds?.ToString() ?? "—"} сек  Эксп: {_selectedExpirySeconds?.ToString() ?? "—"} сек";
     }
 
     private void SelectButton_Click(object sender, RoutedEventArgs e)
@@ -253,15 +326,9 @@ public partial class MainWindow : Window
             StopAutomation();
             return;
         }
-        if (_selection is null)
+        if (_selectedPair is null || _selectedTimeframeSeconds is null)
         {
-            MessageBox.Show("Сначала выделите область графика.", "TITAN ENGINE",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        if (_selectedPair is null || _selectedExpirySeconds is null)
-        {
-            MessageBox.Show("Дождитесь синхронизации пары и экспирации с BINODEX.",
+            MessageBox.Show("Дождитесь синхронизации пары и таймфрейма с BINODEX.",
                 "TITAN ENGINE", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -279,7 +346,7 @@ public partial class MainWindow : Window
     private void AutoEntryButton_Click(object sender, RoutedEventArgs e)
     {
         _autoEntryMode = !_autoEntryMode;
-        AutoEntryButton.Content = _autoEntryMode ? "АВТОВХОД: ВКЛ" : "АВТОВХОД";
+        AutoEntryButton.Content = _autoEntryMode ? "АВТОСДЕЛКА: ВКЛ" : "АВТОСДЕЛКА";
         AutoEntryButton.Background = _autoEntryMode
             ? System.Windows.Media.Brushes.DarkOrange
             : System.Windows.Media.Brushes.DarkSlateGray;
@@ -298,7 +365,7 @@ public partial class MainWindow : Window
         AutoButton.Content = "АВТО";
         AutoButton.Background = new System.Windows.Media.SolidColorBrush(
             (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#176B45"));
-        AutoEntryButton.Content = "АВТОВХОД";
+        AutoEntryButton.Content = "АВТОСДЕЛКА";
         AutoEntryButton.IsEnabled = false;
         AutoEntryButton.Background = new System.Windows.Media.SolidColorBrush(
             (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#7A4E17"));
@@ -312,58 +379,75 @@ public partial class MainWindow : Window
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                if (_intervalEnd is null)
+                var timeframe = _selectedTimeframeSeconds;
+                if (timeframe is null || timeframe.Value <= 0)
                 {
                     await Task.Delay(500, cancellationToken);
                     continue;
                 }
 
-                var intervalEnd = _intervalEnd.Value;
-                var averageProcessing = _processingSamples.Count > 0
-                    ? TimeSpan.FromMilliseconds(_processingSamples.Average())
-                    : TimeSpan.FromSeconds(3);
-                var lead = averageProcessing + TimeSpan.FromSeconds(1);
-                var scanStart = intervalEnd - lead;
-                var wait = scanStart - DateTimeOffset.UtcNow;
+                var now = DateTimeOffset.UtcNow;
+                var epoch = now.ToUnixTimeSeconds();
+                var intervalStartSeconds = epoch - Math.Abs(epoch) % timeframe.Value;
+                var intervalStart = DateTimeOffset.FromUnixTimeSeconds(intervalStartSeconds);
+                var intervalEnd = intervalStart.AddSeconds(timeframe.Value);
+                _intervalEnd = intervalEnd;
+                var signalTime = intervalEnd.AddSeconds(-5);
+                var wait = signalTime - DateTimeOffset.UtcNow;
                 if (wait > TimeSpan.Zero)
-                {
                     await Task.Delay(wait, cancellationToken);
-                }
-                else if (wait < -lead)
-                {
-                    await Task.Delay(500, cancellationToken);
+                else if (wait < TimeSpan.FromSeconds(-2))
                     continue;
-                }
 
                 var signalPair = _selectedPair;
                 var signalExpiry = _selectedExpirySeconds;
-                var signalResult = await CaptureAndAnalyzeOnceAsync(cancellationToken);
-                if (signalResult is null)
-                    continue;
-
-                var remaining = intervalEnd - DateTimeOffset.UtcNow;
-                if (remaining < TimeSpan.FromMilliseconds(500) ||
-                    remaining > TimeSpan.FromSeconds(2))
+                if (_latestTabState?.TimeframeSeconds is not null &&
+                    _latestTabState.TimeframeSeconds != timeframe)
                 {
-                    ScanStatus.Text = "Сигнал пропущен: контрольный момент истёк";
+                    Dispatcher.Invoke(() =>
+                        ScanStatus.Text = "АВТО пропущен: таймфрейм BINODEX расходится");
+                    await Task.Delay(1000, cancellationToken);
                     continue;
                 }
-                if (!PairsMatch(signalPair, _selectedPair) ||
-                    signalExpiry != _selectedExpirySeconds)
+                var intervalKey = intervalStart.ToUnixTimeSeconds().ToString();
+                if (_lastSignalIntervalKey == intervalKey)
+                    continue;
+                BinodexCandleSignal signalResult;
+                try
                 {
-                    ScanStatus.Text = "Сигнал пропущен: пара или экспирация изменились";
+                    signalResult = _candleAnalyzer.Analyze(timeframe.Value);
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.Invoke(() => ScanStatus.Text = ex.Message);
+                    await Task.Delay(500, cancellationToken);
                     continue;
                 }
 
-                ApplyAnalysisResult(signalResult);
-                ScanStatus.Text = $"Сигнал актуален: {signalResult.Direction} "
+                _lastSignalIntervalKey = intervalKey;
+                _lastSignalAt = DateTimeOffset.UtcNow;
+                _latestSignal = signalResult;
+                ApplyCandleAnalysis(signalResult);
+                if (signalPair is not null && timeframe is not null)
+                {
+                    _signalHistory.Record(new BinodexSignalHistoryEntry(
+                        signalPair,
+                        timeframe.Value,
+                        DateTimeOffset.UtcNow,
+                        signalResult.Direction,
+                        GetConfidence(signalResult),
+                        signalResult.Price ?? _currentPrice ?? 0,
+                        null,
+                        null,
+                        null));
+                    UpdateSignalAccuracy();
+                }
+                ScanStatus.Text = $"Сигнал за T-5: {signalResult.Direction} "
                     + $"{GetConfidence(signalResult):F0}%";
                 if (_autoEntryMode)
                     await QueueConfirmedEntryAsync(signalResult.Direction,
                         signalPair, signalExpiry, intervalEnd, cancellationToken);
-                await Task.Delay(TimeSpan.FromMilliseconds(
-                    Math.Max(100, (intervalEnd - DateTimeOffset.UtcNow).TotalMilliseconds)),
-                    cancellationToken);
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -380,44 +464,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<TitanAnalysis?> CaptureAndAnalyzeOnceAsync(CancellationToken cancellationToken)
-    {
-        if (_selection is null)
-            return null;
-        var startedAt = DateTimeOffset.UtcNow;
-        Directory.CreateDirectory(_tempDirectory);
-        foreach (var file in Directory.EnumerateFiles(_tempDirectory))
-            File.Delete(file);
-
-        var framePaths = new List<string>();
-        const int frameCount = 10;
-        var frameInterval = TimeSpan.FromMilliseconds(200);
-        for (var i = 0; i < frameCount; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            using var frame = CaptureDesktopFrame();
-            var path = Path.Combine(_tempDirectory, $"auto-{i:D2}.png");
-            frame.Save(path, ImageFormat.Png);
-            framePaths.Add(path);
-            Dispatcher.Invoke(() =>
-            {
-                ScanProgress.Value = (i + 1) * 100d / frameCount;
-                ScanStatus.Text = $"Автокадр {i + 1} из {frameCount}";
-            });
-            if (i + 1 < frameCount)
-                await Task.Delay(frameInterval, cancellationToken);
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        Dispatcher.Invoke(() => ScanStatus.Text = "Анализ автоматического кадра...");
-        var result = await new TitanEngine.Core.TitanEngine().AnalyzeFilesAsync(framePaths);
-        var elapsed = (DateTimeOffset.UtcNow - startedAt).TotalMilliseconds;
-        _processingSamples.Add(elapsed);
-        if (_processingSamples.Count > 20)
-            _processingSamples.RemoveAt(0);
-        return result;
-    }
-
     private async Task QueueConfirmedEntryAsync(string direction, string? pair, int? expiry,
         DateTimeOffset intervalEnd, CancellationToken cancellationToken)
     {
@@ -428,10 +474,16 @@ public partial class MainWindow : Window
             return;
         if (expiry != _latestTabState.ExpirySeconds)
             return;
-        var endWait = intervalEnd - DateTimeOffset.UtcNow;
+        if (_latestTabState.TimeframeSeconds is not null &&
+            _selectedTimeframeSeconds is not null &&
+            _latestTabState.TimeframeSeconds != _selectedTimeframeSeconds)
+            return;
+        var entryTime = intervalEnd.AddSeconds(-1);
+        var endWait = entryTime - DateTimeOffset.UtcNow;
         if (endWait > TimeSpan.Zero)
             await Task.Delay(endWait, cancellationToken);
-        if (DateTimeOffset.UtcNow - intervalEnd > TimeSpan.FromMilliseconds(750))
+        if (DateTimeOffset.UtcNow - intervalEnd > TimeSpan.Zero ||
+            intervalEnd - DateTimeOffset.UtcNow > TimeSpan.FromSeconds(1.5))
             return;
         _binodexBridge.QueueAction(direction);
         _lastEntryAt = DateTimeOffset.UtcNow;
@@ -439,7 +491,7 @@ public partial class MainWindow : Window
             ScanStatus.Text = $"Подтвержденное действие отправлено: {direction}");
     }
 
-    private void ApplyAnalysisResult(TitanAnalysis result)
+    private void ApplyCandleAnalysis(BinodexCandleSignal result)
     {
         DirectionText.Text = result.Direction;
         DirectionText.Foreground = result.Direction == "BUY"
@@ -447,13 +499,23 @@ public partial class MainWindow : Window
             : System.Windows.Media.Brushes.IndianRed;
         BuyText.Text = $"BUY {result.BuyPercent:F0}%";
         SellText.Text = $"SELL {result.SellPercent:F0}%";
-        ExplanationText.Text = result.Explanation;
+        ExplanationText.Text = $"{result.Trend}. {result.Warning}";
         TrendText.Text = result.Trend;
+        MarketStructureText.Text =
+            $"Структура: {result.MarketStructure}; Импульс: {result.Impulse}";
     }
 
-    private static double GetConfidence(TitanAnalysis result)
+    private static double GetConfidence(BinodexCandleSignal result)
     {
         return Math.Max(result.BuyPercent, result.SellPercent);
+    }
+
+    private void UpdateSignalAccuracy()
+    {
+        var accuracy = _signalHistory.GetAccuracy();
+        SignalAccuracyText.Text = accuracy.Total == 0
+            ? "Проверено прогнозов: —"
+            : $"Проверено: {accuracy.Total}  Точность: {accuracy.Accuracy:F1}%";
     }
 
     private static bool PairsMatch(string? first, string? second)

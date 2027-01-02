@@ -32,6 +32,17 @@ function extractExpiry() {
     : value;
 }
 
+function extractTimeframe() {
+  const text = document.body?.innerText || "";
+  const match = text.match(/(?:таймфрейм|timeframe|interval)[^\d]{0,20}(\d+)\s*(s|sec|сек|m|min|мин)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  return unit.startsWith("m") || unit.startsWith("м") || unit === "min" || unit === "мин"
+    ? value * 60
+    : value;
+}
+
 function collectButtons() {
   return [...document.querySelectorAll("button, [role='button']")]
     .map((element) => {
@@ -54,6 +65,7 @@ function sendTabState() {
     title: document.title,
     pair: extractPair(),
     expirySeconds: extractExpiry(),
+    timeframeSeconds: extractTimeframe(),
     buttons: collectButtons()
   });
 }

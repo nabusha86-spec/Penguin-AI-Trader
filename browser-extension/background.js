@@ -69,10 +69,17 @@ async function pollActions() {
       const tabs = await chrome.tabs.query({});
       const tab = tabs.find(isBinodexTab);
       if (tab?.id) {
-        await chrome.tabs.sendMessage(tab.id, {
+        const response = await chrome.tabs.sendMessage(tab.id, {
           type: "titan-action",
           id: data.id,
           direction: data.direction
+        });
+        await postEvent({
+          type: "trade-confirmation",
+          actionId: data.id,
+          direction: data.direction,
+          ok: response?.ok === true,
+          reason: response?.reason || null
         });
       }
     }

@@ -1,8 +1,8 @@
 <Window x:Class="TitanEngine.Windows.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TITAN ENGINE" Height="520" Width="340"
-        MinHeight="520" MinWidth="340" MaxHeight="520" MaxWidth="340"
+        Title="TITAN ENGINE" Height="620" Width="340"
+        MinHeight="620" MinWidth="340" MaxHeight="620" MaxWidth="340"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize"
         Topmost="True" ShowInTaskbar="True" Background="#101316">
   <Window.Resources>
@@ -25,7 +25,7 @@
     <Grid Margin="10,8">
       <Grid.RowDefinitions>
         <RowDefinition Height="34" />
-        <RowDefinition Height="70" />
+        <RowDefinition Height="88" />
         <RowDefinition Height="27" />
         <RowDefinition Height="27" />
         <RowDefinition Height="27" />
@@ -34,7 +34,7 @@
         <RowDefinition Height="18" />
         <RowDefinition Height="9" />
         <RowDefinition Height="18" />
-        <RowDefinition Height="90" />
+        <RowDefinition Height="112" />
       </Grid.RowDefinitions>
 
       <Border Grid.Row="0" Background="#171C20" BorderBrush="#39444C" BorderThickness="0,0,0,1"
@@ -61,6 +61,8 @@
             <RowDefinition Height="16" />
             <RowDefinition Height="18" />
             <RowDefinition Height="18" />
+            <RowDefinition Height="18" />
+            <RowDefinition Height="18" />
           </Grid.RowDefinitions>
           <StackPanel Orientation="Horizontal">
             <TextBlock Text="BINODEX" Foreground="#95A1AA" FontWeight="Bold" FontSize="10" />
@@ -71,6 +73,10 @@
                      Foreground="#D5DDE2" FontSize="11" />
           <TextBlock x:Name="BinodexExpiryTimer" Grid.Row="2" Text="Экспирация: —  Таймер: —"
                      Foreground="#95A1AA" FontSize="10" />
+          <TextBlock x:Name="MarketStructureText" Grid.Row="3" Text="Структура: —"
+                     Foreground="#95A1AA" FontSize="9" />
+          <TextBlock x:Name="SignalAccuracyText" Grid.Row="4" Text="Проверено прогнозов: —"
+                     Foreground="#95A1AA" FontSize="9" />
         </Grid>
       </Border>
 
@@ -118,7 +124,7 @@
         <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition Width="78" /></Grid.ColumnDefinitions>
         <Button x:Name="AutoButton" Content="АВТО" Background="#176B45"
                 Click="AutoButton_Click" />
-        <Button x:Name="AutoEntryButton" Grid.Column="1" Content="АВТОВХОД" Margin="6,0"
+        <Button x:Name="AutoEntryButton" Grid.Column="1" Content="АВТОСДЕЛКА" Margin="6,0"
                 Background="#7A4E17" IsEnabled="False" Click="AutoEntryButton_Click" />
         <Button x:Name="StopAutomationButton" Grid.Column="2" Content="СТОП" Background="#7A2E35"
                 Click="StopAutomationButton_Click" />
